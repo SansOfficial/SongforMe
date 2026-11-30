@@ -23,6 +23,14 @@ final class StarsView: LayerView {
     private var drawing: Task<Void, Never>?
     private var meteors: Task<Void, Never>?
 
+    /// 缓存已绘制的星空和山影位图，切回星轨场景时直接复用
+    private struct Cache: Sendable {
+        let key: String
+        let sky: CGImage
+        let land: CGImage
+    }
+    private static var cache: Cache?
+
     var turning = false { didSet { spinner.set(turning) } }
 
     /// 一闪一闪的亮星：极坐标位置（占边长的比例）、大小、周期
@@ -99,18 +107,28 @@ final class StarsView: LayerView {
         meteor.bounds = CGRect(x: 0, y: 0, width: size.width * 0.17, height: 2)
         let scale = pixelScale
         let inner = min(size.width, size.height) * 0.17
+        let key = "\(Int(size.width.rounded()))x\(Int(size.height.rounded()))@\(scale)"
+        if let hit = Self.cache, hit.key == key {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            trails.contents = hit.sky
+            ridges.contents = hit.land
+            CATransaction.commit()
+            return
+        }
         drawing?.cancel()
         drawing = Task {
             // 改窗口大小时别每一帧都重画
             if trails.contents != nil { try? await Task.sleep(for: .milliseconds(150)) }
             guard !Task.isCancelled, let (a, b) = await Self.paint(size, side, inner, scale), !Task.isCancelled else { return }
+            Self.cache = Cache(key: key, sky: a, land: b)
             let first = trails.contents == nil
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             trails.contents = a
             ridges.contents = b
             if first {
-                for (layer, seconds) in [(trails, 1.2), (ridges, 0.6)] {
+                for (layer, seconds) in [(trails, 0.8), (ridges, 0.45)] {
                     let fade = CABasicAnimation(keyPath: "opacity")
                     fade.fromValue = 0
                     fade.toValue = 1
@@ -127,11 +145,12 @@ final class StarsView: LayerView {
     @concurrent
     private nonisolated static func paint(_ size: CGSize, _ side: CGFloat, _ inner: CGFloat, _ scale: CGFloat) async -> (CGImage, CGImage)? {
         let colors: [(CGFloat, CGFloat, CGFloat)] = [(214, 228, 255), (255, 255, 255), (255, 236, 208), (190, 210, 255), (255, 214, 190)]
-        // 再大就太占显存
-        let k = min(scale, 4096 / side)
+        // 限制最大纹理边长以降低显存占用与纹理上传开销
+        let k = min(scale, 2560 / side)
         let sky = drawImage(Int(side * k), Int(side * k), scale: k) { ctx in
             let c = side / 2
-            let count = Int(min(1100, 320 + side * side / 7200))
+            let count = Int(min(750, 260 + side * side / 9600))
+            let segments = 6
             for _ in 0..<count {
                 let r = inner + (c - inner) * pow(.random(in: 0...1), 0.8)
                 let head = CGFloat.random(in: 0...(2 * .pi))
@@ -141,10 +160,10 @@ final class StarsView: LayerView {
                 let (red, green, blue) = colors.randomElement()!
                 func tint(_ a: CGFloat) -> CGColor { CGColor(srgbRed: red / 255, green: green / 255, blue: blue / 255, alpha: a) }
                 ctx.setLineWidth(width)
-                for i in 0..<10 {
-                    let e = CGFloat(i + 1) / 10
+                for i in 0..<segments {
+                    let e = CGFloat(i + 1) / CGFloat(segments)
                     ctx.setStrokeColor(tint(alpha * 0.62 * e * e))
-                    ctx.addArc(center: CGPoint(x: c, y: c), radius: r, startAngle: head - trail * (1 - CGFloat(i) / 10), endAngle: head - trail * (1 - e), clockwise: false)
+                    ctx.addArc(center: CGPoint(x: c, y: c), radius: r, startAngle: head - trail * (1 - CGFloat(i) / CGFloat(segments)), endAngle: head - trail * (1 - e), clockwise: false)
                     ctx.strokePath()
                 }
                 ctx.setFillColor(tint(alpha))

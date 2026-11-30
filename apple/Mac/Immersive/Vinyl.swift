@@ -21,12 +21,23 @@ final class VinylView: LayerView {
     private var spinner: Spinner!
 
     private var drawn = CGSize.zero
+    private var drawing: Task<Void, Never>?
     private var on = false
     private var progress: () -> Double = { 0 }
     private var angle = Tonearm.rest
     private var speed = 0.0
     private var last = 0.0
     private var link: CADisplayLink?
+
+    /// 缓存按尺寸绘制好的黑胶与唱臂位图，切换回黑胶场景时直接复用，避免主线程重绘卡顿
+    private struct Artwork: Sendable {
+        let key: String
+        let platter: CGImage?
+        let base: CGImage?
+        let cap: CGImage?
+        let swing: CGImage?
+    }
+    private static var cache: Artwork?
 
     override init() {
         super.init()
@@ -59,6 +70,8 @@ final class VinylView: LayerView {
         if window == nil {
             link?.invalidate()
             link = nil
+            drawing?.cancel()
+            drawing = nil
         } else {
             needsLayout = true
             nudge()
@@ -124,7 +137,6 @@ final class VinylView: LayerView {
 
         let pad = r * 0.2
         platter.frame = box.insetBy(dx: -pad, dy: -pad)
-        platter.contents = Self.platterImage(r, pad, pixelScale)
         for l in [base, cap] {
             l.frame = CGRect(origin: .zero, size: size)
             l.contentsScale = pixelScale
@@ -135,17 +147,51 @@ final class VinylView: LayerView {
         swing.anchorPoint = CGPoint(x: Tonearm.pivot.x / Tonearm.deck.width, y: Tonearm.pivot.y / Tonearm.deck.height)
         swing.bounds = full
         swing.position = CGPoint(x: Tonearm.pivot.x * k, y: Tonearm.pivot.y * k)
-        base.contents = Self.deckImage(size, pixelScale) { Self.drawKnob($0, 78, 0.16) }
-        cap.contents = Self.deckImage(size, pixelScale) {
-            Self.drawKnob($0, 38, 0.22)
+        turn()
+
+        let scale = pixelScale
+        let key = "\(Int(size.width.rounded()))x\(Int(size.height.rounded()))@\(scale)"
+        if let hit = Self.cache, hit.key == key {
+            apply(hit)
+            return
+        }
+        drawing?.cancel()
+        let deckWidth = Tonearm.deck.width
+        let pivot = Tonearm.pivot
+        let armLength = CGFloat(Tonearm.length)
+        drawing = Task { [weak self] in
+            let art = await Self.paint(key: key, size: size, r: r, pad: pad, scale: scale, deckWidth: deckWidth, pivot: pivot, armLength: armLength)
+            guard !Task.isCancelled, let self else { return }
+            Self.cache = art
+            self.apply(art)
+        }
+    }
+
+    private func apply(_ art: Artwork) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        platter.contents = art.platter
+        base.contents = art.base
+        cap.contents = art.cap
+        swing.contents = art.swing
+        CATransaction.commit()
+    }
+
+    /// 在后台线程绘制唱片盘面与唱臂，不阻塞场景切换动画
+    @concurrent
+    private nonisolated static func paint(key: String, size: CGSize, r: CGFloat, pad: CGFloat, scale: CGFloat, deckWidth: CGFloat, pivot: CGPoint, armLength: CGFloat) async -> Artwork {
+        let platter = platterImage(r, pad, scale)
+        let base = deckImage(size, scale, deckWidth: deckWidth, pivot: pivot) { drawKnob($0, 78, 0.16) }
+        let cap = deckImage(size, scale, deckWidth: deckWidth, pivot: pivot) {
+            drawKnob($0, 38, 0.22)
             $0.setFillColor(rgb(0x0E0F12))
             $0.fillEllipse(in: CGRect(x: -13, y: -13, width: 26, height: 26))
         }
-        swing.contents = Self.deckImage(size, pixelScale, Self.drawArm)
-        turn()
+        let swing = deckImage(size, scale, deckWidth: deckWidth, pivot: pivot) { drawArm($0, length: armLength) }
+        return Artwork(key: key, platter: platter, base: base, cap: cap, swing: swing)
     }
 
-    private static func platterImage(_ r: CGFloat, _ pad: CGFloat, _ scale: CGFloat) -> CGImage? {
+    private nonisolated static func platterImage(_ r: CGFloat, _ pad: CGFloat, _ scale: CGFloat) -> CGImage? {
         let side = (r + pad) * 2
         return drawImage(Int(side * scale), Int(side * scale), scale: scale) { ctx in
             let c = CGPoint(x: r + pad, y: r + pad)
@@ -180,14 +226,14 @@ final class VinylView: LayerView {
     }
 
     /// 以转轴为原点画
-    private static func deckImage(_ size: CGSize, _ scale: CGFloat, _ draw: (CGContext) -> Void) -> CGImage? {
-        drawImage(Int(size.width * scale), Int(size.height * scale), scale: scale * size.width / Tonearm.deck.width) { ctx in
-            ctx.translateBy(x: Tonearm.pivot.x, y: Tonearm.pivot.y)
+    private nonisolated static func deckImage(_ size: CGSize, _ scale: CGFloat, deckWidth: CGFloat, pivot: CGPoint, _ draw: (CGContext) -> Void) -> CGImage? {
+        drawImage(Int(size.width * scale), Int(size.height * scale), scale: scale * size.width / deckWidth) { ctx in
+            ctx.translateBy(x: pivot.x, y: pivot.y)
             draw(ctx)
         }
     }
 
-    private static func drawKnob(_ ctx: CGContext, _ r: CGFloat, _ edge: CGFloat) {
+    private nonisolated static func drawKnob(_ ctx: CGContext, _ r: CGFloat, _ edge: CGFloat) {
         let box = CGRect(x: -r, y: -r, width: r * 2, height: r * 2)
         ctx.saveGState()
         ctx.addEllipse(in: box)
@@ -202,8 +248,7 @@ final class VinylView: LayerView {
         ctx.strokeEllipse(in: box.insetBy(dx: 0.75, dy: 0.75))
     }
 
-    private static func drawArm(_ ctx: CGContext) {
-        let length = CGFloat(Tonearm.length)
+    private nonisolated static func drawArm(_ ctx: CGContext, length: CGFloat) {
         let tube = gradient([(0, rgb(0x8B8F98)), (0.4, rgb(0xF4F5F7)), (1, rgb(0x747883))])
         let dark = gradient([(0, rgb(0x17181C)), (0.45, rgb(0x4A4D55)), (1, rgb(0x101114))])
         func fill(_ path: CGPath, _ g: CGGradient) {

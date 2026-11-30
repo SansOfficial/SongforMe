@@ -109,25 +109,27 @@ private struct DesktopLyricsView: View {
         let title = song.map { "\($0.name) - \($0.artistText)" } ?? "SongforMe"
         let line = lyrics.lines.indices.contains(lyrics.index) ? lyrics.lines[lyrics.index] : nil
         let next = lyrics.lines.indices.contains(lyrics.index + 1) ? lyrics.lines[lyrics.index + 1].text : ""
-        VStack(spacing: 4) {
-            text(line?.text ?? title, size: desktop.fontSize, weight: .bold)
-                .foregroundStyle(Color(red: 0.875, green: 0.902, blue: 1))
-            text(line == nil ? next : (line?.trans ?? next), size: desktop.fontSize * 0.6, weight: .semibold)
-                .foregroundStyle(.white.opacity(0.86))
+        ZStack {
+            VStack(spacing: 4) {
+                text(line?.text ?? title, size: desktop.fontSize, weight: .bold)
+                    .foregroundStyle(Color(red: 0.875, green: 0.902, blue: 1))
+                text(line == nil ? next : (line?.trans ?? next), size: desktop.fontSize * 0.6, weight: .semibold)
+                    .foregroundStyle(.white.opacity(0.86))
+            }
+            .id(line == nil ? title : "\(lyrics.index)")
+            .transition(.opacity)
+            .animation(.easeOut(duration: 0.22), value: lyrics.index)
+            .padding(.horizontal, 20)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // 非激活无边框 NSPanel 上 SwiftUI WindowDragGesture 容易失效，用原生 AppKit performDrag 接管拖拽
+            WindowDragArea()
         }
-        .id(line == nil ? title : "\(lyrics.index)")
-        .transition(.opacity)
-        .animation(.easeOut(duration: 0.22), value: lyrics.index)
-        .padding(.horizontal, 20)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
             RoundedRectangle(cornerRadius: 16)
                 .fill(Color(white: 0.07).opacity(hovering ? 0.62 : 0.001))
                 .strokeBorder(.white.opacity(hovering ? 0.14 : 0))
         }
-        // 窗口里是 SwiftUI，按住背景拖不动窗口，要自己加拖动手势；应用在后台时第一下也要能拖
         .contentShape(RoundedRectangle(cornerRadius: 16))
-        .gesture(WindowDragGesture())
         .allowsWindowActivationEvents(true)
         .overlay(alignment: .topTrailing) {
             HStack(spacing: 2) {
@@ -155,5 +157,19 @@ private struct DesktopLyricsView: View {
 
     private func resize(_ step: Double) {
         desktop.fontSize = min(max(desktop.fontSize + step, DesktopLyrics.sizes.lowerBound), DesktopLyrics.sizes.upperBound)
+    }
+}
+
+/// 原生透明拖拽层：直接调用 NSWindow.performDrag，在非激活面板及后台状态下都能稳定拖动
+private struct WindowDragArea: NSViewRepresentable {
+    func makeNSView(context: Context) -> DragNSView { DragNSView() }
+    func updateNSView(_ view: DragNSView, context: Context) {}
+
+    final class DragNSView: NSView {
+        override var mouseDownCanMoveWindow: Bool { true }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func mouseDown(with event: NSEvent) {
+            window?.performDrag(with: event)
+        }
     }
 }

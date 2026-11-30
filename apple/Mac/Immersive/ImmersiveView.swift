@@ -76,8 +76,8 @@ struct ImmersiveView: View {
                 .transition(.opacity.combined(with: .offset(y: 18)))
         }
         .transition(.asymmetric(insertion: .opacity.combined(with: .scale(scale: 0.97)), removal: .opacity))
-        .animation(.spring(duration: 0.75, bounce: 0.12), value: scene)
-        .animation(.spring(duration: 0.75, bounce: 0.08), value: plan.hasLyrics)
+        .animation(.spring(duration: 0.55, bounce: 0.08), value: scene)
+        .animation(.spring(duration: 0.55, bounce: 0.08), value: plan.hasLyrics)
     }
 
     private var controls: some View {
@@ -276,7 +276,11 @@ private final class ArtView: LayerView {
     func update(url next: URL?, radius: CGFloat) {
         if self.radius != radius {
             self.radius = radius
-            needsLayout = true
+            // 直接更新圆角，避免场景切换动画期间每帧触发整棵 NSView 重新布局
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            art.cornerRadius = min(radius, art.bounds.width / 2)
+            CATransaction.commit()
         }
         guard !started || next != url else { return }
         started = true
@@ -404,6 +408,14 @@ private struct LyricLineView: View {
 
 // MARK: - 歌词墙
 
+/// 单次布局遍历汇总所有歌词行中心 Y 坐标，避免每行单独触发状态刷新
+private struct RowMidKey: PreferenceKey {
+    static let defaultValue: [Int: CGFloat] = [:]
+    static func reduce(value: inout [Int: CGFloat], nextValue: () -> [Int: CGFloat]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
 private struct LyricsWall: View {
     let plan: Plan
     @Environment(AppModel.self) private var app
@@ -417,15 +429,23 @@ private struct LyricsWall: View {
         let shift = plan.size.height * 0.44 - (mids[now] ?? 0)
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(lyrics.lines.enumerated()), id: \.offset) { i, line in
-                WallRow(line: line, far: i - now, current: i == lyrics.index, size: size, shift: shift) { app.player.seek(line.t) }
-                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("wall")).midY } action: { mids[i] = $0 }
+                let nextStart = lyrics.lines.indices.contains(i + 1) ? lyrics.lines[i + 1].t : nil
+                WallRow(line: line, nextStart: nextStart, far: i - now, current: i == lyrics.index, size: size, shift: shift) {
+                    app.player.seek(line.t)
+                }
+                .background {
+                    GeometryReader { g in
+                        Color.clear.preference(key: RowMidKey.self, value: [i: g.frame(in: .named("wall")).midY])
+                    }
+                }
             }
         }
         .coordinateSpace(.named("wall"))
+        .onPreferenceChange(RowMidKey.self) { mids = $0 }
         .frame(width: plan.lyricsText.width, alignment: .topLeading)
         .id(lyrics.song?.mid)
         .transition(.opacity)
-        .animation(.smooth(duration: 0.5), value: lyrics.song?.mid)
+        .animation(.smooth(duration: 0.4), value: lyrics.song?.mid)
         .frame(width: plan.lyricsText.width, height: plan.size.height, alignment: .topLeading)
         .clipped()
         .mask {
@@ -438,6 +458,7 @@ private struct LyricsWall: View {
 
 private struct WallRow: View {
     let line: LyricLine
+    let nextStart: Double?
     let far: Int
     let current: Bool
     let size: CGFloat
@@ -446,12 +467,17 @@ private struct WallRow: View {
     @State private var hovering = false
 
     var body: some View {
-        // 看不见的行直接到位，只有附近的行做动画；每一行比上一行晚一点点动，像被带着走
+        // 看不见的行直接到位并隐藏，只有附近的行做动画；每一行比上一行晚一点点动，像被带着走
         let near = abs(far) <= 9
+        let visible = abs(far) <= 12
         let late = Double(min(8, max(0, far + 2))) * 0.032
         Button(action: seek) {
             VStack(alignment: .leading, spacing: size * 0.14) {
-                Text(line.text).font(.system(size: size, weight: .semibold))
+                if current {
+                    ActiveLyricText(text: line.text, start: line.t, nextStart: nextStart, size: size)
+                } else {
+                    Text(line.text).font(.system(size: size, weight: .semibold))
+                }
                 if let trans = line.trans { Text(trans).font(.system(size: size * 0.56)).opacity(0.75) }
             }
             .multilineTextAlignment(.leading)
@@ -460,12 +486,61 @@ private struct WallRow: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .opacity(current ? 1 : hovering ? 0.75 : 0.42 - Double(min(5, abs(far))) * 0.055)
+        .opacity(visible ? (current ? 1 : hovering ? 0.75 : 0.42 - Double(min(5, abs(far))) * 0.055) : 0)
+        .allowsHitTesting(visible)
         .scaleEffect(current ? 1 : 0.94, anchor: .leading)
-        .animation(.easeOut(duration: 0.4), value: current)
+        .animation(.easeOut(duration: 0.35), value: current)
         .animation(.easeOut(duration: 0.15), value: hovering)
         .offset(y: shift)
-        .animation(near ? .spring(duration: 0.8, bounce: 0.1).delay(late) : nil, value: shift)
+        .animation(near ? .spring(duration: 0.75, bounce: 0.08).delay(late) : nil, value: shift)
         .onHover { hovering = $0 }
+    }
+}
+
+/// 当前唱到的歌词双色扫色进度：独立子视图按屏幕刷新率更新，不触发歌词墙重绘
+private struct ActiveLyricText: View {
+    let text: String
+    let start: Double
+    let nextStart: Double?
+    let size: CGFloat
+    @Environment(AppModel.self) private var app
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let base = Text(text).font(.system(size: size, weight: .semibold))
+        if reduceMotion {
+            base.foregroundStyle(.white)
+        } else {
+            // 暂停状态下拖动进度条也能及时同步
+            let _ = app.player.position
+            TimelineView(.animation(paused: !app.player.playing)) { _ in
+                let end = nextStart ?? max(app.player.duration, start + 5)
+                let span = max(0.05, end - start)
+                let progress = min(1, max(0, (app.player.time - start) / span))
+                base
+                    .foregroundStyle(.white.opacity(0.36))
+                    .overlay(alignment: .leading) {
+                        base
+                            .foregroundStyle(.white)
+                            .mask {
+                                GeometryReader { g in
+                                    let w = max(1, g.size.width)
+                                    let edge = min(28, w * 0.08)
+                                    let x = progress * (w + edge)
+                                    LinearGradient(
+                                        stops: [
+                                            .init(color: .black, location: 0),
+                                            .init(color: .black, location: max(0, min(1, (x - edge) / w))),
+                                            .init(color: .clear, location: max(0, min(1, x / w))),
+                                            .init(color: .clear, location: 1),
+                                        ],
+                                        startPoint: .leading,
+                                        endPoint: .trailing
+                                    )
+                                }
+                            }
+                    }
+            }
+        }
     }
 }
