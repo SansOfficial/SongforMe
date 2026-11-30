@@ -7,7 +7,7 @@ let package = Package(
     platforms: [.macOS(.v15), .iOS(.v18)],
     products: [.library(name: "SongforMeKit", targets: ["SongforMeKit"])],
     targets: [
-        .target(name: "SongforMeKit"),
+        .target(name: "SongforMeKit", resources: [.copy("Resources/cantonese.txt")]),
         .testTarget(name: "SongforMeKitTests", dependencies: ["SongforMeKit"]),
     ]
 )

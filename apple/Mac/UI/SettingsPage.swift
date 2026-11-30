@@ -114,6 +114,10 @@ private struct GeneralSettings: View {
                 SettingRow("刘海歌词", "放歌时在屏幕顶上的刘海下面显示正在唱的这句，指针停在上面展开成小播放器；没有刘海的屏幕挂在菜单栏中间", icon: "laptopcomputer", color: .pink) {
                     Switch(isOn: Binding { notch.visible } set: { _ in notch.toggle() })
                 }
+                RowDivider()
+                SettingRow("粤语歌显示粤拼", "每句歌词下面注上粤语拼音（不带声调），照着就能跟唱", icon: "character.phonetic", color: .indigo) {
+                    Switch(isOn: Binding { AppModel.shared.lyrics.cantonese } set: { AppModel.shared.lyrics.cantonese = $0 })
+                }
             }
             SettingsCard("更新") {
                 SettingRow("当前版本", updater.supported ? nil : "这个版本带本机音源，不自动更新", icon: "info", color: .gray) {

@@ -5,7 +5,15 @@ import SongforMeKit
 /// 当前这首歌的歌词和唱到哪一行；桌面歌词和全屏页都看这里
 @Observable
 final class LyricsModel {
+    /// 显示用的歌词：粤语歌开着粤拼时，每句下面那一行是粤拼（没有翻译时那一行本来就空着）
     private(set) var lines: [LyricLine] = []
+    /// 粤语歌在每句下面显示粤拼
+    var cantonese = UserDefaults.standard.object(forKey: "cantoneseRoma") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(cantonese, forKey: "cantoneseRoma")
+            if let song { lines = shown(cache[song.mid] ?? []) }
+        }
+    }
     /// 还没到第一句时为 -1
     private(set) var index = -1
     private(set) var loading = false
@@ -40,7 +48,7 @@ final class LyricsModel {
 
     private func load(_ next: Song?) {
         song = next
-        lines = next.flatMap { cache[$0.mid] } ?? []
+        lines = shown(next.flatMap { cache[$0.mid] } ?? [])
         index = -1
         guard let next, cache[next.mid] == nil else {
             loading = false
@@ -48,12 +56,25 @@ final class LyricsModel {
         }
         loading = true
         Task {
-            let got = try? await hub.owner(of: next)?.lyrics(next)
+            var got = try? await hub.owner(of: next)?.lyrics(next)
+            if let lines = got, next.language == Languages.cantonese || Cantonese.looksCantonese(lines) {
+                // 第一次要读一遍读音表，放到后台做
+                got = await Task.detached { Cantonese.annotate(lines) }.value
+            }
             if let got { cache[next.mid] = got }
             guard song?.mid == next.mid else { return }
-            lines = got ?? []
+            lines = shown(got ?? [])
             loading = false
             follow()
+        }
+    }
+
+    private func shown(_ raw: [LyricLine]) -> [LyricLine] {
+        guard cantonese else { return raw }
+        return raw.map { line in
+            var line = line
+            if let roma = line.roma { line.trans = roma }
+            return line
         }
     }
 

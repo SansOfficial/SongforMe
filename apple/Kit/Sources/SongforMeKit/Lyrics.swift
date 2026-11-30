@@ -8,6 +8,8 @@ public struct LyricLine: Hashable, Sendable {
     public var text: String
     /// 翻译（外语歌才有）
     public var trans: String?
+    /// 粤语歌的粤拼注音
+    public var roma: String?
 }
 
 public enum Lyrics {

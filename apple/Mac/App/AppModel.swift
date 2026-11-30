@@ -527,9 +527,10 @@ final class AppModel {
 
     private func reshapeBatch() async {
         let before = Set(player.queue.prefix(player.index + 1).map(\.song.mid))
+        let playedSongs = batch.filter { before.contains($0.song.mid) }.map(\.song)
         var s = settings
-        s.batchSize = max(0, settings.batchSize - batch.count { before.contains($0.song.mid) })
-        guard s.batchSize > 0, let result = try? await library.generateBatch(s, keep: Set(batch.map(\.song.mid)), seed: batchSeed),
+        s.batchSize = max(0, settings.batchSize - playedSongs.count)
+        guard s.batchSize > 0, let result = try? await library.generateBatch(s, keep: Set(batch.map(\.song.mid)), playedInBatch: playedSongs, seed: batchSeed),
               !Task.isCancelled, player.context == Self.recoContext else { return }
         // 算的这一会儿可能又放到了下一首
         let played = Set(player.queue.prefix(player.index + 1).map(\.song.mid))
@@ -547,7 +548,9 @@ final class AppModel {
         do {
             var result = try await produce()
             let wanted = Int((Double(settings.batchSize) * (1 - settings.familiarRatio)).rounded())
-            if result.items.count(where: { $0.kind == .new }) < wanted, await expand(result.candidateCount == 0 ? 15 : 8) {
+            // 新歌不够，或过滤后的可用候选池太小（不足所需数量的 3 倍）时自动扩充，避免在极小池子里硬凑
+            if result.items.count(where: { $0.kind == .new }) < wanted || result.eligibleCount < wanted * 3,
+               await expand(result.candidateCount == 0 ? 15 : 8) {
                 result = try await produce()
             }
             if result.items.isEmpty {
@@ -580,7 +583,7 @@ final class AppModel {
     /// 回到上一个页面；已经删掉的歌单跳过
     func back() {
         while let last = history.popLast() {
-            if case .playlist(let id) = last, !playlists.contains(where: { $0.id == id }) { continue }
+            if case .playlist(let id) = last, id != Self.allLikedID, id != Self.allRecentID, !playlists.contains(where: { $0.id == id }) { continue }
             Task { await show(last) }
             return
         }
@@ -640,11 +643,17 @@ final class AppModel {
         do {
             switch next {
             case .playlist(let id):
-                loaded.songs = try await store.playlistSongs(id)
-                if loaded.songs.isEmpty, playlists.first(where: { $0.id == id })?.kind == .collected {
-                    // 收藏的歌单第一次打开时才取歌曲，不计入“喜欢”
-                    loaded.songs = try await source(of: id).playlist(id, max: Library.maxPlaylistSongs).songs
-                    try await store.putSongs(loaded.songs)
+                if id == Self.allLikedID {
+                    loaded.songs = try await mergedSongs(kind: .liked)
+                } else if id == Self.allRecentID {
+                    loaded.songs = try await mergedSongs(kind: .recent)
+                } else {
+                    loaded.songs = try await store.playlistSongs(id)
+                    if loaded.songs.isEmpty, playlists.first(where: { $0.id == id })?.kind == .collected {
+                        // 收藏的歌单第一次打开时才取歌曲，不计入“喜欢”
+                        loaded.songs = try await source(of: id).playlist(id, max: Library.maxPlaylistSongs).songs
+                        try await store.putSongs(loaded.songs)
+                    }
                 }
             case .artist(let a, .songs):
                 let r = try await source(of: a.mid).artistSongs(a.mid, begin: 0, count: Self.artistPage)
@@ -869,6 +878,48 @@ final class AppModel {
         return syncLikes && source.abilities.contains(ability) && loggedIn(source)
     }
 
+    /// 多音源时左侧统一合并展示用的虚拟歌单编号（以 :liked 结尾，自动支持智能随机）
+    static let allLikedID = "__all__:\(Playlist.likedID)"
+    static let allRecentID = "__all__:\(Playlist.recentID)"
+
+    /// 当前可用音源下的全部歌单（不按来源拆组）
+    var activePlaylists: [Playlist] {
+        let owned = playlists.filter { p in hub.owner(of: p.id) != nil }
+        return owned.isEmpty ? playlists : owned
+    }
+
+    /// 左侧统一入口：有多个音源时合并“我喜欢”和“最近播放”，单音源直接复用原歌单
+    var sidebarShortcuts: [Playlist] {
+        var out: [Playlist] = []
+        let liked = activePlaylists.filter { $0.kind == .liked }
+        if liked.count == 1 {
+            out.append(liked[0])
+        } else if liked.count > 1 {
+            out.append(Playlist(id: Self.allLikedID, title: "我喜欢", kind: .liked, songCount: liked.reduce(0) { $0 + $1.songCount }))
+        }
+        let recent = activePlaylists.filter { $0.kind == .recent }
+        if recent.count == 1 {
+            out.append(recent[0])
+        } else if recent.count > 1 {
+            out.append(Playlist(id: Self.allRecentID, title: "最近播放", kind: .recent, songCount: recent.reduce(0) { $0 + $1.songCount }))
+        }
+        return out
+    }
+
+    var sidebarOwnPlaylists: [Playlist] { activePlaylists.filter { $0.kind == .own } }
+    var sidebarCollectedPlaylists: [Playlist] { activePlaylists.filter { $0.kind == .collected } }
+    /// 可以新建歌单的音源列表
+    var creatableSources: [any MusicSource] { hub.all.filter { writable($0, .playlists) } }
+
+    /// 合并所有可用音源的“我喜欢”或“最近播放”歌曲
+    private func mergedSongs(kind: PlaylistKind) async throws -> [Song] {
+        var all: [Song] = []
+        for p in activePlaylists where p.kind == kind {
+            all += try await store.playlistSongs(p.id)
+        }
+        return unique(all)
+    }
+
     /// 侧边栏里的歌单，按音源分开。什么都没有的音源不占地方
     var sidebarGroups: [SidebarGroup] {
         let groups = hub.all.map { s in
@@ -903,7 +954,15 @@ final class AppModel {
         }
     }
 
-    private func setLikedLocally(_ song: Song, _ liked: Bool) async {
+    /// 判断这首歌当前是从哪个渠道被操作的，避免搜索/歌单里的点赞误记成推荐命中
+    private func playSource(for song: Song) -> PlaySource {
+        if let cur = player.current, cur.song.mid == song.mid { return cur.source }
+        if batch.contains(where: { $0.song.mid == song.mid && $0.kind == .new }) { return .reco }
+        if case .search = page { return .search }
+        return .library
+    }
+
+    private func setLikedLocally(_ song: Song, _ liked: Bool, source: PlaySource) async {
         let id = Playlist.liked(for: song.mid)
         if liked {
             if !playlists.contains(where: { $0.id == id }) {
@@ -913,7 +972,7 @@ final class AppModel {
         } else {
             try? await store.removeMember(song.mid, from: id)
         }
-        let event = PlayEvent(mid: song.mid, type: liked ? .like : .unlike, ratio: 0, source: .reco, ts: nowMillis())
+        let event = PlayEvent(mid: song.mid, type: liked ? .like : .unlike, ratio: 0, source: source, ts: nowMillis())
         try? await store.addEvents([event])
         await refreshLibrary()
         heard(event)
@@ -922,12 +981,13 @@ final class AppModel {
     /// 点爱心：本地立刻生效，同时在后台同步到账号的“我喜欢”；同步失败会撤回本地的改动
     func toggleLike(_ song: Song) {
         let liked = !hearts.contains(song.mid)
+        let src = playSource(for: song)
         if liked { hearts.insert(song.mid) } else { hearts.remove(song.mid) }
         Task {
-            await setLikedLocally(song, liked)
+            await setLikedLocally(song, liked, source: src)
             guard let source = hub.owner(of: song), writable(source, .like) else { return }
             let ok = await writeToAccount(source, .setLiked(song, liked), liked ? "“喜欢”" : "“取消喜欢”")
-            if !ok { await setLikedLocally(song, !liked) }
+            if !ok { await setLikedLocally(song, !liked, source: src) }
         }
     }
 
@@ -971,7 +1031,7 @@ final class AppModel {
 
     /// 不喜欢：永不再推荐；听腻了：一个半月内不再出现
     func reject(_ song: Song, _ type: EventType) {
-        let event = PlayEvent(mid: song.mid, type: type, ratio: 0, source: .reco, ts: nowMillis())
+        let event = PlayEvent(mid: song.mid, type: type, ratio: 0, source: playSource(for: song), ts: nowMillis())
         Task {
             try? await store.addEvents([event])
             heard(event)

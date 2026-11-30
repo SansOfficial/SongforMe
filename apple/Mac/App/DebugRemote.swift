@@ -119,6 +119,8 @@ enum DebugRemote {
         case "immersive": Immersive.shared.toggle()
         case "scene": UserDefaults.standard.set(arg, forKey: "scene")
         case "lyrics": DesktopLyrics.shared.toggle()
+        case "lyrics-dump": try? app.lyrics.lines.map { "\($0.text) | \($0.trans ?? "-")" }.joined(separator: "\n").write(toFile: arg, atomically: true, encoding: .utf8)
+        case "cantonese": app.lyrics.cantonese = arg == "1"
         case "notch": NotchLyrics.shared.toggle()
         case "notch-geo": try? "\(NotchLyrics.shared.hitArea) housing=\(NotchLyrics.shared.housing) open=\(NotchLyrics.shared.open)".write(toFile: arg, atomically: true, encoding: .utf8)
         case "notch-line": NotchLyrics.shared.preview = arg.isEmpty ? nil : arg

@@ -6,10 +6,11 @@ import Testing
 // 平时不跑；指定曲库拷贝的路径才会跑（不要直接指向正在用的曲库）：
 //   SONGFORME_EVAL_DB=/path/to/copy/library.sqlite swift test --filter RecoEval
 //
-// 两个指标：
-//   推荐结果  推荐出去的歌里，后来点了喜欢的是不是比点了不喜欢 / 很快切掉的分更高（AUC，0.5 等于瞎猜）
-//   藏起来的喜欢  把“我喜欢”分成 5 份，每次藏起一份，看藏起来的歌在候选里排多靠前
-//                （这个指标偏爱热门歌，只用来确认口味没跑偏）
+// 指标：
+//   喜欢>差 / 听完>差 / 喜欢>听完  推荐出去的歌里，正反馈是否比负反馈分更高（AUC，0.5 等于瞎猜）
+//   熟歌AUC / 陌生AUC           把推荐反馈拆成熟悉歌手与陌生歌手两组分别看 AUC
+//   藏起AUC / 藏起@100 / NDCG@30 把“我喜欢”分成 5 份，每次藏起一份，看藏起来的歌排多靠前
+//   Top30 歌单数 / Top100 收录数  衡量头部多样性与热门偏向
 
 private let evalDB = ProcessInfo.processInfo.environment["SONGFORME_EVAL_DB"]
 
@@ -18,6 +19,9 @@ struct RecoEval {
     struct Data {
         var songs: [String: Song]
         var liked: [String]
+        var seedWeights: [String: Double]
+        var importedMids: Set<String>
+        var playlistSizes: [String: Int]
         var events: [PlayEvent]
         var accountEvents: [PlayEvent]
         var evidence: [Evidence]
@@ -37,9 +41,14 @@ struct RecoEval {
             let positives = p.count < 2 ? 0 : min(8, (1.7 * log(p.count)).jsRounded)
             for _ in 0..<positives { accountEvents.append(PlayEvent(mid: mid, type: .complete, ratio: 1, source: .library, ts: p.last)) }
         }
+        let seedInfo = try await store.seedSources()
         return Data(
             songs: Dictionary(try await store.allSongs().map { ($0.mid, $0) }, uniquingKeysWith: { $1 }),
-            liked: try await store.likedMids(), events: try await store.events(), accountEvents: accountEvents,
+            liked: try await store.likedMids(),
+            seedWeights: seedInfo.weights,
+            importedMids: seedInfo.importedOnly,
+            playlistSizes: try await store.get("playlistSizes", as: [String: Int].self) ?? [:],
+            events: try await store.events(), accountEvents: accountEvents,
             evidence: try await store.evidence(), settings: try await store.get("settings", as: RecoSettings.self) ?? RecoSettings()
         )
     }
@@ -49,6 +58,18 @@ struct RecoEval {
         var wins = 0.0
         for p in pos { for n in neg { wins += p > n ? 1 : p == n ? 0.5 : 0 } }
         return wins / Double(pos.count * neg.count)
+    }
+
+    static func ndcg(ranked: [String], relevant: Set<String>, k: Int) -> Double {
+        let top = ranked.prefix(k)
+        var dcg = 0.0
+        for (i, mid) in top.enumerated() where relevant.contains(mid) {
+            dcg += 1 / log2(Double(i + 2))
+        }
+        let idealCount = min(k, relevant.count)
+        guard idealCount > 0 else { return .nan }
+        let idcg = (0..<idealCount).reduce(0.0) { $0 + 1 / log2(Double($1 + 2)) }
+        return dcg / idcg
     }
 
     enum Label { case good, okay, bad }
@@ -72,13 +93,18 @@ struct RecoEval {
         return out.map { ($0.key, $0.value.0, $0.value.1) }.sorted { $0.ts < $1.ts }
     }
 
-    /// 某个时刻之前能看到的输入
+    /// 某个时刻之前能看到的输入（过滤掉未来才抓取的证据和未来播放，防止时间泄漏）
     static func input(_ d: Data, before t: Double, hiding: Set<String>, tuning: RecoTuning) -> RecoInput {
         var likedAt: [String: Double] = [:]
         for e in d.events where e.type == .like { likedAt[e.mid] = min(likedAt[e.mid] ?? .infinity, e.ts) }
         let liked = d.liked.filter { !hiding.contains($0) && (likedAt[$0] ?? 0) < t }
-        let events = d.accountEvents.filter { !hiding.contains($0.mid) } + d.events.filter { $0.ts < t && !hiding.contains($0.mid) }
-        var input = RecoInput(songs: d.songs, likedMids: liked, events: events, evidence: d.evidence, settings: d.settings, now: min(t, NOW_EVAL))
+        let acc = d.accountEvents.filter { !hiding.contains($0.mid) && (!t.isFinite || $0.ts == 0 || $0.ts < t) }
+        let events = acc + d.events.filter { $0.ts < t && !hiding.contains($0.mid) }
+        let evs = t.isFinite ? d.evidence.filter { $0.ts == 0 || $0.ts <= t } : d.evidence
+        var input = RecoInput(songs: d.songs, likedMids: liked, events: events, evidence: evs, settings: d.settings, now: min(t, NOW_EVAL))
+        input.seedWeights = d.seedWeights
+        input.importedMids = d.importedMids
+        input.playlistSizes = d.playlistSizes
         input.tuning = tuning
         return input
     }
@@ -87,24 +113,35 @@ struct RecoEval {
 
     struct Result {
         var goodBad = 0.0, okayBad = 0.0, goodOkay = 0.0
-        var heldAUC = 0.0, recall100 = 0.0
-        var topPlaylists = 0.0, topDecades: [Int: Int] = [:], topVersions = 0
+        var knownAUC = 0.0, unknownAUC = 0.0
+        var heldAUC = 0.0, recall100 = 0.0, ndcg30 = 0.0
+        var topPlaylists = 0.0, topUniqueLists = 0, topDecades: [Int: Int] = [:], topVersions = 0
     }
 
     static func evaluate(_ d: Data, _ tuning: RecoTuning) -> Result {
         var r = Result()
         var scores: [Label: [Double]] = [:]
+        var knownScores: [Label: [Double]] = [:]
+        var unknownScores: [Label: [Double]] = [:]
         for (mid, label, ts) in labels(d) {
             guard let song = d.songs[mid] else { continue }
             let model = RecoEngine.Model(input(d, before: ts, hiding: [mid], tuning: tuning))
             guard let s = model.score(song) else { continue }
             scores[label, default: []].append(s)
+            if model.known(song) < tuning.unknownBelow {
+                unknownScores[label, default: []].append(s)
+            } else {
+                knownScores[label, default: []].append(s)
+            }
         }
         r.goodBad = auc(scores[.good] ?? [], scores[.bad] ?? [])
         r.okayBad = auc(scores[.okay] ?? [], scores[.bad] ?? [])
         r.goodOkay = auc(scores[.good] ?? [], scores[.okay] ?? [])
+        r.knownAUC = auc(knownScores[.good] ?? [], knownScores[.bad] ?? [])
+        r.unknownAUC = auc(unknownScores[.good] ?? [], unknownScores[.bad] ?? [])
 
         var aucs: [Double] = []
+        var ndcgs: [Double] = []
         var (hit, total) = (0, 0)
         for fold in 0..<5 {
             // 按“同一首歌”分份：曲库里同一首歌可能有新旧两个编号，要一起藏
@@ -124,11 +161,14 @@ struct RecoEval {
             let pos = ranked.filter { hidden.contains($0.mid) }.map(\.score)
             let neg = ranked.filter { !hidden.contains($0.mid) }.map(\.score)
             aucs.append(auc(pos, neg))
+            let n30 = ndcg(ranked: ranked.map(\.mid), relevant: hidden, k: 30)
+            if !n30.isNaN { ndcgs.append(n30) }
             hit += ranked.prefix(100).filter { hidden.contains($0.mid) }.count
             total += pos.count
             if fold == 0 {
                 let top = ranked.filter { !hidden.contains($0.mid) }.prefix(100)
                 r.topPlaylists = Double(top.map { model.playlistCount[$0.mid] ?? 0 }.reduce(0, +)) / Double(max(1, top.count))
+                r.topUniqueLists = Set(top.prefix(30).compactMap { model.primaryPlaylist[$0.mid] }).count
                 for t in top {
                     guard let s = d.songs[t.mid] else { continue }
                     if let dec = RecoEngine.decade(of: s.publishTime) { r.topDecades[dec, default: 0] += 1 }
@@ -138,6 +178,7 @@ struct RecoEval {
         }
         r.heldAUC = aucs.reduce(0, +) / Double(aucs.count)
         r.recall100 = Double(hit) / Double(max(1, total))
+        r.ndcg30 = ndcgs.isEmpty ? .nan : ndcgs.reduce(0, +) / Double(ndcgs.count)
         return r
     }
 
@@ -147,28 +188,18 @@ struct RecoEval {
         let counts = Dictionary(grouping: Self.labels(d), by: \.label).mapValues(\.count)
         print("样本：喜欢 \(counts[.good] ?? 0)，听完 \(counts[.okay] ?? 0)，不喜欢或很快切掉 \(counts[.bad] ?? 0)；我喜欢 \(d.liked.count) 首")
 
-        var configs: [(String, RecoTuning)] = [("改之前", .baseline)]
-        func with(_ name: String, _ f: (inout RecoTuning) -> Void) {
-            var t = RecoTuning.baseline
+        var configs: [(String, RecoTuning)] = [("最早基线", .baseline), ("上一版", .previous)]
+        func fromPrev(_ name: String, _ f: (inout RecoTuning) -> Void) {
+            var t = RecoTuning.previous
             f(&t)
             configs.append((name, t))
         }
-        with("+来源靠谱度") { $0.reliability = true }
-        with("+版本类型") { $0.version = 0.4 }
-        with("+年代加重") { $0.genre = 0.1; $0.decade = 0.4 }
-        with("+探索改名额") { $0.quota = true }
-        with("+歌单一票") { $0.listVote = true }
-        configs.append(("全部", RecoTuning()))
-        func without(_ name: String, _ f: (inout RecoTuning) -> Void) {
-            var t = RecoTuning()
-            f(&t)
-            configs.append((name, t))
-        }
-        without("全部−来源靠谱度") { $0.reliability = false }
-        without("全部−探索改名额") { $0.quota = false }
-        without("全部−年代加重") { $0.genre = 0.25; $0.decade = 0.25 }
-        without("全部−歌单一票") { $0.listVote = false }
-        // 例：SONGFORME_EVAL_GRID="decade=0.3;listVote=1,playSeed=0.5"，分号隔开几组，每组里逗号隔开几项
+        fromPrev("+可靠度去漏/UCB") { $0.causalReliability = true; $0.ucbExplore = 0.08 }
+        fromPrev("+探索去偏") { $0.fixExploreBias = true }
+        fromPrev("+缺失元信息不扣分") { $0.missingNeutral = true }
+        fromPrev("+会话提权") { $0.sessionBoost = true }
+        configs.append(("新版全部", RecoTuning()))
+        // 例：SONGFORME_EVAL_GRID="decade=0.3;iuf=0.15,album=0.3"，分号隔开几组，每组里逗号隔开几项
         for group in (ProcessInfo.processInfo.environment["SONGFORME_EVAL_GRID"] ?? "").split(separator: ";") {
             var t = RecoTuning()
             for v in group.split(separator: ",").map({ $0.split(separator: "=") }) where v.count == 2 {
@@ -181,18 +212,21 @@ struct RecoEval {
                 case "listFull": t.listVote = true; t.listFull = x
                 case "adapt": t.adaptExplore = x > 0
                 case "depth": t.depth = x
+                case "iuf": t.itemIUF = x
+                case "album": t.albumWeight = x
+                case "ucb": t.ucbExplore = x
                 default: continue
                 }
             }
-            configs.append(("全部 \(group)", t))
+            configs.append(("新版 \(group)", t))
         }
 
-        func f(_ x: Double) -> String { String(format: "%.3f", x) }
-        print("配置\t喜欢>差\t听完>差\t喜欢>听完\t藏起AUC\t藏起@100\tTop100 收录数\t特殊版本\t年代分布")
+        func f(_ x: Double) -> String { x.isNaN ? "  -  " : String(format: "%.3f", x) }
+        print("配置\t喜欢>差\t听完>差\t喜欢>听完\t熟歌AUC\t陌生AUC\t藏起AUC\t藏起@100\tNDCG@30\tTop30单\tTop100收录\t特殊版本\t年代分布")
         for (name, t) in configs {
             let r = Self.evaluate(d, t)
             let dec = r.topDecades.sorted { $0.key < $1.key }.map { "\($0.key % 100)s:\($0.value)" }.joined(separator: " ")
-            print("\(name)\t\(f(r.goodBad))\t\(f(r.okayBad))\t\(f(r.goodOkay))\t\(f(r.heldAUC))\t\(f(r.recall100))\t\(String(format: "%.1f", r.topPlaylists))\t\(r.topVersions)\t\(dec)")
+            print("\(name)\t\(f(r.goodBad))\t\(f(r.okayBad))\t\(f(r.goodOkay))\t\(f(r.knownAUC))\t\(f(r.unknownAUC))\t\(f(r.heldAUC))\t\(f(r.recall100))\t\(f(r.ndcg30))\t\(r.topUniqueLists)\t\(String(format: "%.1f", r.topPlaylists))\t\(r.topVersions)\t\(dec)")
         }
     }
 }

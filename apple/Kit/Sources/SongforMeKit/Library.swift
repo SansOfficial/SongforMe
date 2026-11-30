@@ -145,6 +145,7 @@ public struct Library: Sendable {
     public func recoInput(_ settings: RecoSettings, now: Double) async throws -> RecoInput {
         var active: Set<String> = []
         for source in hub.all where await source.account().loggedIn { active.insert(source.info.id) }
+        let seeds = try await store.seedSources()
         var input = RecoInput(
             songs: Dictionary(try await store.allSongs().map { ($0.mid, $0) }, uniquingKeysWith: { $1 }),
             likedMids: try await store.likedMids(),
@@ -154,6 +155,9 @@ public struct Library: Sendable {
             settings: settings,
             now: now
         )
+        input.seedWeights = seeds.weights
+        input.importedMids = seeds.importedOnly
+        input.playlistSizes = try await store.get("playlistSizes", as: [String: Int].self) ?? [:]
         // 一个都没登录时不挑，先让人看到推荐
         var open = active
         for source in hub.all where active.isEmpty || !source.hasAccount { open.insert(source.info.id) }
@@ -164,28 +168,48 @@ public struct Library: Sendable {
 
     // MARK: 扩充候选池
 
-    /// 挑一批种子歌，为每首取“相似歌曲”和“收录它的公开歌单”。
+    /// 公开歌单长度优先度：20~120 首的精选单最能代表一致口味，尽量避开 300+ 首的热歌合集
+    private static func playlistPriority(_ songCount: Int) -> Int {
+        switch songCount {
+        case 20...120: abs(songCount - 60)
+        case 121...250: 200 + songCount
+        default: 600 + abs(songCount - 60)
+        }
+    }
+
+    /// 挑一批种子歌，为每首取“相似歌曲”和“收录它的公开歌单”，并按常听歌手补充歌手深挖候选。
     /// 公开歌单里如果同时出现了多首你喜欢的歌，说明整理者的口味和你接近，歌单里其余的歌会得到更强的证据。
     @concurrent
     public func expandPool(_ seedCount: Int, progress: Progress) async throws {
         let now = nowMillis()
-        let affinity = RecoEngine.affinity(likedMids: try await store.likedMids(), events: try await allEvents(), now: now)
+        let allSongs = Dictionary(try await store.allSongs().map { ($0.mid, $0) }, uniquingKeysWith: { $1 })
+        let seedInfo = try await store.seedSources()
+        let affinity = RecoEngine.affinity(
+            likedMids: try await store.likedMids(), events: try await allEvents(), now: now, seedWeights: seedInfo.weights
+        )
         var expandedAt = try await store.get("expandedAt", as: [String: Double].self) ?? [:]
+        var expandedArtists = try await store.get("expandedArtists", as: [String: Double].self) ?? [:]
         var fetched = Set(try await store.get("fetchedPlaylists", as: [String].self) ?? [])
-        let seeds = RecoEngine.pickSeeds(affinity, expandedAt: expandedAt, count: seedCount, now: now)
+        var playlistSizes = try await store.get("playlistSizes", as: [String: Int].self) ?? [:]
+        let seeds = RecoEngine.pickSeeds(affinity, songs: allSongs, expandedAt: expandedAt, count: seedCount, now: now)
 
         for (n, seedMid) in seeds.enumerated() {
-            guard let seed = try await store.song(seedMid), let source = hub.owner(of: seed) else { continue }
+            let loadedSeed = if let cached = allSongs[seedMid] { cached } else { try await store.song(seedMid) }
+            guard let seed = loadedSeed, let source = hub.owner(of: seed) else { continue }
             await progress("扩充候选 \(n + 1)/\(seeds.count)：\(seed.name)")
             do {
                 let (similar, playlists) = try await source.related(to: seed)
                 var rows = similar.map { Evidence(mid: $0.mid, via: .similar, ref: seedMid, seed: seedMid, ts: now) }
                 try await store.putSongs(similar, keepExisting: true)
 
-                let fresh = playlists.filter { !fetched.contains($0.id) && $0.songCount > 5 && $0.songCount <= Self.maxPlaylistSize }.prefix(Self.playlistsPerSeed)
+                let fresh = playlists
+                    .filter { !fetched.contains($0.id) && $0.songCount > 5 && $0.songCount <= Self.maxPlaylistSize }
+                    .sorted { Self.playlistPriority($0.songCount) < Self.playlistPriority($1.songCount) }
+                    .prefix(Self.playlistsPerSeed)
                 for p in fresh {
                     let detail = try await source.playlist(p.id, max: Self.maxSongsPerPlaylist)
                     fetched.insert(p.id)
+                    playlistSizes[p.id] = max(p.songCount, detail.songs.count)
                     try await store.putSongs(detail.songs, keepExisting: true)
                     // 这个歌单里有哪些你喜欢的歌（至少包含种子歌本身），最多取 5 首作为证据来源
                     let others = detail.songs.map(\.mid).filter { $0 != seedMid && (affinity[$0]?.score ?? 0) > 0 }
@@ -203,8 +227,53 @@ public struct Library: Sendable {
                 log("扩充失败", error)
             }
         }
+
+        // 歌手深挖召回（.singer）：挑出最喜欢的几位歌手，补拉他们曲库里还没听过的歌与新作
+        let artistQuota = max(4, seedCount / 2)
+        var artistBest: [String: (singer: Singer, score: Double, seedMid: String, seedScore: Double)] = [:]
+        for (mid, a) in affinity.pairs where a.score > 0 && !a.blocked {
+            guard let s = allSongs[mid] else { continue }
+            for sg in s.singers where !sg.mid.isEmpty {
+                var cur = artistBest[sg.mid] ?? (sg, 0, mid, -1)
+                cur.score += a.score
+                if a.score > cur.seedScore {
+                    cur.seedMid = mid
+                    cur.seedScore = a.score
+                }
+                artistBest[sg.mid] = cur
+            }
+        }
+        let pickedArtists = artistBest.values.compactMap { item -> (singer: Singer, seedMid: String, rank: Double)? in
+            guard hub.owner(of: item.singer.mid) != nil else { return nil }
+            let staleness = expandedArtists[item.singer.mid].map { min(1, (now - $0) / (30 * RecoEngine.day)) } ?? 1.5
+            // 刚扩充过的歌手先跳过，避免每次重复拉同一位
+            if staleness < 0.25 { return nil }
+            return (item.singer, item.seedMid, item.score.squareRoot() * staleness)
+        }.sorted { $0.rank > $1.rank }.prefix(artistQuota)
+
+        for (i, item) in pickedArtists.enumerated() {
+            guard let source = hub.owner(of: item.singer.mid) else { continue }
+            await progress("深挖常听歌手 \(i + 1)/\(pickedArtists.count)：\(item.singer.name)")
+            do {
+                let page = try await source.artistSongs(item.singer.mid, begin: 0, count: 20)
+                if !page.songs.isEmpty {
+                    try await store.putSongs(page.songs, keepExisting: true)
+                    let rows = page.songs
+                        .filter { $0.mid != item.seedMid }
+                        .map { Evidence(mid: $0.mid, via: .singer, ref: item.singer.mid, seed: item.seedMid, ts: now) }
+                    try await store.putEvidence(rows)
+                    expandedArtists[item.singer.mid] = now
+                }
+            } catch {
+                if error is URLError { throw error }
+                log("歌手候选扩充失败", error)
+            }
+        }
+
         try await store.set("expandedAt", expandedAt)
+        try await store.set("expandedArtists", expandedArtists)
         try await store.set("fetchedPlaylists", fetched.sorted())
+        try await store.set("playlistSizes", playlistSizes)
     }
 
     // MARK: 生成推荐
@@ -212,14 +281,17 @@ public struct Library: Sendable {
     /// 用当前设置生成一批推荐，并记下这批歌，冷却期内不再重复
     @concurrent
     /// keep：重排当前这一批时，这批里的歌不受“最近推荐过”的限制
-    public func generateBatch(_ settings: RecoSettings, keep: Set<String> = [], seed: UInt64? = nil) async throws -> RecoResult {
+    /// playedInBatch：当前批次已经播放过的歌，重排剩余部分时延续同歌手上限和探索名额
+    public func generateBatch(_ settings: RecoSettings, keep: Set<String> = [], playedInBatch: [Song] = [], seed: UInt64? = nil) async throws -> RecoResult {
         let now = nowMillis()
         var input = try await recoInput(settings, now: now)
         input.keep = keep
+        input.playedInBatch = playedInBatch
         input.seed = seed
         let result = RecoEngine.recommend(input)
         var recent = input.recentlyRecommended.filter { $0.value > now - 90 * RecoEngine.day }
-        for r in result.items where r.kind == .new { recent[r.song.mid] = now }
+        // 新歌和熟歌都计入冷却期，避免没播放直接“换一批”时反复出现同一批熟歌
+        for r in result.items { recent[r.song.mid] = now }
         try await store.set("recommendedAt", recent)
         return result
     }

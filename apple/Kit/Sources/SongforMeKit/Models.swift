@@ -178,6 +178,7 @@ public enum Languages {
         (0, "国语"), (1, "粤语"), (2, "闽南语"), (3, "日语"), (4, "韩语"),
         (5, "英语"), (6, "法语"), (7, "其他"), (8, "德语"), (9, "纯音乐"),
     ]
+    public static let cantonese = 1
 }
 
 public typealias RandomSource = () -> Double

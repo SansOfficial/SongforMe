@@ -161,6 +161,34 @@ public actor Store {
             """).all { $0.text(0) }.filter { seen.insert($0).inserted }
     }
 
+    /// 按歌单类型区分种子权重（我喜欢 1.0 > 自建歌单 0.7 > 手动导入 0.4），
+    /// 同时标出仅存在于导入歌单里的歌，避免未听过的导入歌占满熟歌回放
+    public func seedSources() throws -> (weights: [String: Double], importedOnly: Set<String>) {
+        let rows = try database.prepare("""
+            SELECT m.mid, p.kind FROM memberships m JOIN playlists p ON p.id = m.playlistId
+            WHERE p.kind IN ('liked', 'own', 'imported')
+            """).all { ($0.text(0), $0.text(1)) }
+        var weights: [String: Double] = [:]
+        var nonImported: Set<String> = []
+        var imported: Set<String> = []
+        for (mid, kind) in rows {
+            let w: Double
+            switch kind {
+            case PlaylistKind.liked.rawValue:
+                w = 1.0
+                nonImported.insert(mid)
+            case PlaylistKind.own.rawValue:
+                w = 0.7
+                nonImported.insert(mid)
+            default:
+                w = 0.4
+                imported.insert(mid)
+            }
+            weights[mid] = max(weights[mid] ?? 0, w)
+        }
+        return (weights, imported.subtracting(nonImported))
+    }
+
     // MARK: 行为和证据
 
     public func addEvents(_ events: [PlayEvent]) throws {

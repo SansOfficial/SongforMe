@@ -283,4 +283,163 @@ struct RecoDetailTests {
         #expect(RecoEngine.blend([1, 2], []) == [1, 2])
         #expect(RecoEngine.blend([], [7]) == [7])
     }
+
+    @Test("本地点赞不双倍计分，取消喜欢不打成负分，秒切比晚切扣分更重")
+    func affinityFixes() {
+        let a = RecoEngine.affinity(
+            likedMids: ["L1", "L2"],
+            events: [
+                event("L1", .like), // 已在 likedMids 里，不应叠成 2 分
+                event("L3", .unlike), // 原本同步后取消喜欢，不应扣成 -1 伤及歌手
+                event("FAST", .skip, 0.02), // 秒切
+                event("LATE", .skip, 0.28), // 临近 0.3 才切
+                event("SRCH", .complete, 1, 1, .search), // 主动搜索听完
+                event("LIB", .complete, 1, 1, .library),
+            ],
+            now: NOW
+        )
+        #expect(a["L1"]!.score == 1)
+        #expect(a["L2"]!.score == 1)
+        #expect(a["L3"]!.score == 0)
+        #expect(a["FAST"]!.score < a["LATE"]!.score && a["LATE"]!.score < 0)
+        #expect(a["SRCH"]!.score > a["LIB"]!.score)
+    }
+
+    @Test("探索自适应无幸存者偏差：喜欢陌生歌手的推荐不会把探索名额误压缩")
+    func adaptExploreNoSurvivorshipBias() {
+        let pool = [song("L1", "x")] + (1...4).map { song("K\($0)", "x") } + (1...4).map { song("N\($0)", "n\($0)") }
+            + [song("U1", "u1"), song("U2", "u2"), song("U3", "u3")]
+        let evidence = (1...4).flatMap { [ev("K\($0)", "L1"), ev("N\($0)", "L1")] }
+        // 用户喜欢了 3 首来自陌生歌手的推荐（因此这 3 首歌也进入了 likedMids）
+        let events = ["U1", "U2", "U3"].flatMap { [event($0, .play), event($0, .like)] }
+        let input = RecoInput(
+            songs: Dictionary(uniqueKeysWithValues: pool.map { ($0.mid, $0) }),
+            likedMids: ["L1", "U1", "U2", "U3"], events: events, evidence: evidence,
+            settings: RecoSettings(), now: NOW, random: { 0.5 }
+        )
+        let model = RecoEngine.Model(input)
+        // 陌生歌手全部命中喜欢，不应因为事后变熟而被误算进熟悉组导致 exploreFactor 下降
+        #expect(model.exploreFactor == 1.0)
+    }
+
+    @Test("跨音源按作品继承证据与拉黑屏蔽，弹唱版识别为翻唱")
+    func missingMetadataAndCrossSourceWorkKey() {
+        let s1 = song("L1", "x", language: 1, date: "1995-01-01")
+        // 老音源（无前缀）有证据和拉黑记录，新音源（p: 前缀）是同一首歌
+        let oldGood = song("g1", "a", name: "好歌", language: 1, date: "1996-01-01")
+        let newGood = song("p:g1", "a", name: "好歌", language: 1, date: "1996-01-01")
+        let oldBad = song("b1", "d", name: "烂歌", language: 1, date: "1996-01-01")
+        let newBad = song("p:b1", "d", name: "烂歌", language: 1, date: "1996-01-01")
+        let pool = [s1, oldGood, newGood, oldBad, newBad]
+        let evidence = [
+            ev("g1", "L1"), ev("g1", "L1", .playlist, "pl1"),
+            ev("p:b1", "L1"),
+        ]
+        var s = RecoSettings()
+        s.familiarRatio = 0
+        s.exploration = 1
+        s.tasteMatch = 1
+        s.freshness = 0
+        var input = RecoInput(
+            songs: Dictionary(uniqueKeysWithValues: pool.map { ($0.mid, $0) }),
+            likedMids: ["L1"], events: [event("b1", .dislike)], evidence: evidence,
+            settings: s, now: NOW, random: { 0.5 }
+        )
+        // 模拟切到新插件后老无前缀歌曲不可播放
+        input.playable = { !$0.mid.hasPrefix("g") && !$0.mid.hasPrefix("b") }
+        let r = RecoEngine.recommend(input)
+        // p:g1 继承了老 g1 的证据进入推荐；p:b1 继承了老 b1 的拉黑被屏蔽
+        #expect(r.mids.contains("p:g1"))
+        #expect(!r.mids.contains("p:b1"))
+        // 弹唱版被识别为翻唱版本
+        #expect(RecoEngine.versions(of: "爱如潮水 (弹唱版)").contains(.cover))
+    }
+
+    @Test("短期会话实时重排：刚刚点赞的同风格/同来源立刻提权，且重排延续已播歌手上限")
+    func sessionBoostAndPlayedInBatch() {
+        let pool = [
+            song("L1", "x"),
+            song("JUST_LIKED", "hot", language: 1, date: "1996-01-01"),
+            song("SIBLING", "hot2", language: 1, date: "1997-01-01"),
+            song("PLAIN", "other", language: 0, date: "2015-01-01"),
+            song("CAP1", "capped"), song("CAP2", "capped"), song("CAP3", "capped"),
+        ]
+        // JUST_LIKED 与 SIBLING 来自同一公开歌单且同为 90 年代粤语；PLAIN 同为陌生歌手但风格无关
+        let evidence = [
+            ev("JUST_LIKED", "L1", .playlist, "pl90"),
+            ev("SIBLING", "L1", .playlist, "pl90"),
+            ev("PLAIN", "L1", .playlist, "pl15"),
+            ev("CAP2", "L1"), ev("CAP3", "L1"),
+        ]
+        var s = RecoSettings()
+        s.familiarRatio = 0
+        s.exploration = 1
+        s.maxPerArtist = 1
+        var input = RecoInput(
+            songs: Dictionary(uniqueKeysWithValues: pool.map { ($0.mid, $0) }),
+            likedMids: ["L1", "JUST_LIKED"],
+            events: [PlayEvent(mid: "JUST_LIKED", type: .like, ratio: 0, source: .reco, ts: NOW - 60_000)], // 1 分钟前刚点赞
+            evidence: evidence, settings: s, now: NOW, random: { 0.5 }
+        )
+        // CAP1 已经在当前这一批里播过了，maxPerArtist = 1 时剩余部分不应再排入 CAP2 / CAP3
+        input.playedInBatch = [pool[4]]
+        let r = RecoEngine.recommend(input)
+        #expect(!r.mids.contains("CAP2") && !r.mids.contains("CAP3"))
+        #expect(r.mids.first == "SIBLING")
+    }
+
+    @Test("选歌多样性避免同歌单扎堆，熟歌通道遵守冷却且排除未听过的导入歌")
+    func diversityAndFamiliarGuards() {
+        // 4 首都在同一个歌单 plA，1 首在 plB（证据略低一点），多样性重排应避免前几首全挤在 plA
+        var s1 = song("A1", "a1"); s1.albumMid = "albA"
+        var s2 = song("A2", "a2"); s2.albumMid = "albA" // 同专辑
+        let s3 = song("B1", "b1")
+        let pool = [song("L1", "x"), song("IMP", "imp"), song("COOL", "cool"), s1, s2, s3]
+        let evidence = [
+            ev("A1", "L1", .playlist, "plA"), ev("A2", "L1", .playlist, "plA"), ev("B1", "L1", .playlist, "plB"),
+        ]
+        var settings = RecoSettings()
+        settings.batchSize = 10
+        settings.familiarRatio = 0.5
+        settings.exploration = 1
+        var input = RecoInput(
+            songs: Dictionary(uniqueKeysWithValues: pool.map { ($0.mid, $0) }),
+            likedMids: ["L1", "IMP", "COOL"], events: [], evidence: evidence,
+            recentlyRecommended: ["COOL": NOW - 2 * DAY], settings: settings, now: NOW, random: { 0.5 }
+        )
+        input.importedMids = ["IMP"]
+        let r = RecoEngine.recommend(input)
+        let freshMids = r.items.filter { $0.kind == .new }.map(\.song.mid)
+        // B1 来自不同歌单和不同专辑，应插到同专辑同歌单的 A2 之前
+        #expect(freshMids.firstIndex(of: "B1")! < freshMids.firstIndex(of: "A2")!)
+        let famMids = r.items.filter { $0.kind == .familiar }.map(\.song.mid)
+        // IMP 仅在导入歌单且未听过、COOL 在冷却期内，都不应出现在熟歌通道
+        #expect(famMids == ["L1"])
+    }
+
+    @Test("种子采样按歌手去重，并为小众子口味保留名额")
+    func stratifiedSeeds() {
+        var pool: [Song] = []
+        var liked: [String] = []
+        // 主流：10 首同年代国语（含同歌手多首）
+        for i in 1...10 {
+            let s = song("M\(i)", i <= 5 ? "jay" : "m\(i)", language: 0, date: "2015-01-01")
+            pool.append(s)
+            liked.append(s.mid)
+        }
+        // 小众：2 首日语 90 年代
+        for i in 1...2 {
+            let s = song("J\(i)", "jp\(i)", language: 3, date: "1995-01-01")
+            pool.append(s)
+            liked.append(s.mid)
+        }
+        let dict = Dictionary(uniqueKeysWithValues: pool.map { ($0.mid, $0) })
+        let a = RecoEngine.affinity(likedMids: liked, events: [], now: NOW)
+        let picked = RecoEngine.pickSeeds(a, songs: dict, expandedAt: [:], count: 4, now: NOW, random: { 0.5 })
+        #expect(picked.count == 4)
+        // 歌手 jay 最多只被抽中 1 首
+        #expect(picked.filter { dict[$0]?.singers.first?.key == "jay" }.count <= 1)
+        // 小众日语子口味至少拿到 1 个扩充名额
+        #expect(picked.contains { $0.hasPrefix("J") })
+    }
 }

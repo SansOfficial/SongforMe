@@ -1,66 +1,58 @@
 import SongforMeKit
 import SwiftUI
 
-/// 侧边栏只留和听歌有关的：推荐、我喜欢、最近播放、歌单；管理类的操作在底部的个人资料入口里
+/// 侧边栏只留和听歌有关的：推荐、我喜欢、最近播放、我的歌单、收藏的歌单（不按来源拆组）；管理类的操作在底部的个人资料入口里
 struct Sidebar: View {
     @Environment(AppModel.self) private var app
 
     var body: some View {
         let selection = Binding<Page?>(get: { app.page }, set: { if let p = $0, p != app.page { app.go(p) } })
-        let groups = app.sidebarGroups
+        let own = app.sidebarOwnPlaylists
+        let collected = app.sidebarCollectedPlaylists
+        let creatable = app.creatableSources
         List(selection: selection) {
             Section {
                 Label("为你推荐", systemImage: "sparkles").tag(Page.reco)
-                if groups.count == 1 { shortcuts(groups[0]) }
+                ForEach(app.sidebarShortcuts) { p in
+                    Label(p.title, systemImage: p.kind == .liked ? "heart" : "clock").tag(Page.playlist(p.id))
+                }
             }
-            // 只有一个音源时不提它的名字；有好几个才分开列
-            if groups.count == 1 {
-                lists(groups[0], title: "我的歌单")
-                collected(groups[0])
-            } else {
-                ForEach(groups) { g in lists(g, title: g.name, all: true) }
-            }
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) { AccountEntry() }
-    }
-
-    private func shortcuts(_ g: SidebarGroup) -> some View {
-        ForEach(g.playlists.filter { $0.kind == .liked || $0.kind == .recent }) { p in
-            Label(p.title, systemImage: p.kind == .liked ? "heart" : "clock").tag(Page.playlist(p.id))
-        }
-    }
-
-    @ViewBuilder private func lists(_ g: SidebarGroup, title: String, all: Bool = false) -> some View {
-        let own = g.playlists.filter { $0.kind == .own }
-        let collected = all ? g.playlists.filter { $0.kind == .collected } : []
-        if !own.isEmpty || g.canCreate || all {
-            Section {
-                if all { shortcuts(g) }
-                ForEach(own) { p in Text(p.title).lineLimit(1).tag(Page.playlist(p.id)) }
-                ForEach(collected) { p in Text(p.title).lineLimit(1).tag(Page.playlist(p.id)) }
-            } header: {
-                HStack {
-                    Text(title)
-                    Spacer()
-                    if g.canCreate {
-                        Button("新建歌单", systemImage: "plus") { NewPlaylist.prompt(app, in: g.id) }
+            if !own.isEmpty || !creatable.isEmpty {
+                Section {
+                    ForEach(own) { p in Text(p.title).lineLimit(1).tag(Page.playlist(p.id)) }
+                } header: {
+                    HStack {
+                        Text("我的歌单")
+                        Spacer()
+                        if creatable.count == 1 {
+                            Button("新建歌单", systemImage: "plus") { NewPlaylist.prompt(app, in: creatable[0].info.id) }
+                                .labelStyle(.iconOnly)
+                                .buttonStyle(.plain)
+                                .help("新建歌单")
+                                .padding(.trailing, 8)
+                        } else if creatable.count > 1 {
+                            Menu("新建歌单", systemImage: "plus") {
+                                ForEach(creatable, id: \.info.id) { s in
+                                    Button("在\(s.info.spaced)新建") { NewPlaylist.prompt(app, in: s.info.id) }
+                                }
+                            }
                             .labelStyle(.iconOnly)
-                            .buttonStyle(.plain)
+                            .menuStyle(.borderlessButton)
+                            .menuIndicator(.hidden)
+                            .fixedSize()
                             .help("新建歌单")
                             .padding(.trailing, 8)
+                        }
                     }
                 }
             }
-        }
-    }
-
-    @ViewBuilder private func collected(_ g: SidebarGroup) -> some View {
-        let list = g.playlists.filter { $0.kind == .collected }
-        if !list.isEmpty {
-            Section("收藏的歌单") {
-                ForEach(list) { p in Text(p.title).lineLimit(1).tag(Page.playlist(p.id)) }
+            if !collected.isEmpty {
+                Section("收藏的歌单") {
+                    ForEach(collected) { p in Text(p.title).lineLimit(1).tag(Page.playlist(p.id)) }
+                }
             }
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) { AccountEntry() }
     }
 }
 

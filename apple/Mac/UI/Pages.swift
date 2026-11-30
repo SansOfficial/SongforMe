@@ -163,9 +163,10 @@ struct PlaylistPage: View {
 
     var body: some View {
         let meta = app.playlists.first { $0.id == id }
+        let title = id == AppModel.allLikedID ? "我喜欢" : id == AppModel.allRecentID ? "最近播放" : (meta?.title ?? "歌单")
         let songs = app.content.songs
         PageHead(
-            title: meta?.title ?? "歌单",
+            title: title,
             covers: songs.isEmpty ? [meta?.cover.flatMap(URL.init(string:))].compactMap { $0 } : covers(of: songs),
             subtitle: Text("\(songs.isEmpty ? meta?.songCount ?? 0 : songs.count) 首")
         ) {

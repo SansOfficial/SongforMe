@@ -14,6 +14,7 @@ struct FakeSource: MusicSource {
     var recent: [RecentPlay] = []
     var similar: [Song] = []
     var relatedLists: [RelatedPlaylist] = []
+    var singerTracks: [String: [Song]] = [:]
 
     func search(_ query: String, _ kind: SearchKind, page: Int) async throws -> SearchPage { SearchPage() }
     func stream(_ song: Song) async throws -> StreamInfo? { nil }
@@ -24,6 +25,10 @@ struct FakeSource: MusicSource {
     func playlist(_ id: String, max: Int) async throws -> (title: String, songs: [Song]) { ("歌单名", lists[id] ?? []) }
     func playlistID(in text: String) -> String? { text.hasPrefix("\(info.id)/") ? info.wrap(String(text.dropFirst(info.id.count + 1))) : nil }
     func related(to song: Song) async throws -> (similar: [Song], playlists: [RelatedPlaylist]) { (similar, relatedLists) }
+    func artistSongs(_ mid: String, begin: Int, count: Int) async throws -> (total: Int, songs: [Song]) {
+        let items = singerTracks[mid] ?? []
+        return (items.count, Array(items.prefix(count)))
+    }
 }
 
 private func song(_ mid: String, _ name: String? = nil, by artist: String = "歌手") -> Song {
@@ -127,6 +132,38 @@ struct SourceTests {
         b.hasAccount = false
         try await store.remove("recommendedAt")
         #expect(try await Library(hub: SourceHub([a, b]), store: store).generateBatch(settings).items.count == 3)
+    }
+
+    @Test("扩充候选会深挖常听歌手曲目，并优先抓取 20~120 首的精选公开歌单")
+    func expandSingerAndCuratedPlaylists() async throws {
+        let store = try Store()
+        var s = other
+        let seedSong = Song(mid: "x:s1", name: "种子", singers: [Singer(mid: "x:art1", name: "常听歌手")], duration: 200)
+        // 提供 3 个相关歌单：380 首大杂烩排前面、50 首和 80 首精选单排后面；应优先取那两张精选单
+        s.relatedLists = [
+            RelatedPlaylist(id: "x:huge", songCount: 380),
+            RelatedPlaylist(id: "x:mid1", songCount: 50),
+            RelatedPlaylist(id: "x:mid2", songCount: 80),
+        ]
+        s.lists = [
+            "x:huge": [seedSong, song("x:fromHuge", by: "路人")],
+            "x:mid1": [seedSong, song("x:fromMid1", by: "甲")],
+            "x:mid2": [seedSong, song("x:fromMid2", by: "乙")],
+        ]
+        s.singerTracks = [
+            "x:art1": [seedSong, Song(mid: "x:deepCut", name: "冷门神曲", singers: [Singer(mid: "x:art1", name: "常听歌手")], duration: 210)],
+        ]
+        try await store.replacePlaylist(Playlist(id: "x:liked", title: "我喜欢", kind: .liked, songCount: 1), songs: [seedSong])
+        let library = Library(hub: SourceHub([s]), store: store)
+        try await library.expandPool(4, progress: quiet)
+
+        let evs = try await store.evidence()
+        #expect(evs.contains { $0.mid == "x:deepCut" && $0.via == .singer })
+        #expect(evs.contains { $0.mid == "x:fromMid1" && $0.via == .playlist })
+        #expect(evs.contains { $0.mid == "x:fromMid2" && $0.via == .playlist })
+        #expect(!evs.contains { $0.mid == "x:fromHuge" })
+        let sizes = try await store.get("playlistSizes", as: [String: Int].self) ?? [:]
+        #expect(sizes["x:mid1"] == 50 && sizes["x:mid2"] == 80)
     }
 
     @Test("一边喜欢的歌，不会从另一边当新歌推荐")
