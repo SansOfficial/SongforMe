@@ -113,10 +113,8 @@ private struct DesktopLyricsView: View {
         let active = hovering && !desktop.locked
         ZStack {
             VStack(spacing: 4) {
-                text(line?.text ?? title, size: desktop.fontSize, weight: .bold)
-                    .foregroundStyle(Color(red: 0.875, green: 0.902, blue: 1))
-                text(line == nil ? next : (line?.trans ?? next), size: desktop.fontSize * 0.6, weight: .semibold)
-                    .foregroundStyle(.white.opacity(0.86))
+                text(line?.text ?? title, size: desktop.fontSize, weight: .bold, color: Color(red: 0.875, green: 0.902, blue: 1), sweep: lyrics.currentSpan)
+                text(line == nil ? next : (line?.trans ?? next), size: desktop.fontSize * 0.6, weight: .semibold, color: .white.opacity(0.86))
             }
             .id(line == nil ? title : "\(lyrics.index)")
             .transition(.opacity)
@@ -148,9 +146,9 @@ private struct DesktopLyricsView: View {
     }
 
     /// 没有背景也要在任何壁纸上看得清
-    private func text(_ s: String, size: Double, weight: Font.Weight) -> some View {
-        Text(s.isEmpty ? " " : s)
-            .font(.system(size: size, weight: weight))
+    /// sweep 给了这句的起止时间就按进度扫亮，没唱到的部分淡一些
+    private func text(_ s: String, size: Double, weight: Font.Weight, color: Color, sweep: (start: Double?, end: Double?) = (nil, nil)) -> some View {
+        SweepText(text: Text(s.isEmpty ? " " : s).font(.system(size: size, weight: weight)).foregroundStyle(color), start: sweep.start, end: sweep.end, rest: 0.45, edge: min(28, size * 0.6))
             .lineLimit(1)
             .minimumScaleFactor(0.6)
             .shadow(color: .black.opacity(0.9), radius: 1.5)

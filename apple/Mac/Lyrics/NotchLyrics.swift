@@ -222,9 +222,8 @@ private struct NotchView: View {
                 NotchPlayer()
                     .transition(.opacity.combined(with: .offset(y: -10)))
             } else if singing {
-                Text(text)
-                    .font(Font(Self.font))
-                    .foregroundStyle(.white.opacity(0.92))
+                let span: (start: Double?, end: Double?) = notch.preview == nil ? lyrics.currentSpan : (nil, nil)
+                SweepText(text: Text(text).font(Font(Self.font)).foregroundStyle(.white.opacity(0.92)), start: span.start, end: span.end, rest: 0.4, edge: 12)
                     .lineLimit(1)
                     .padding(.horizontal, 18)
                     .padding(.top, 3)
@@ -276,7 +275,7 @@ private struct NotchPlayer: View {
                     let line = lyrics.lines[lyrics.index]
                     let second = line.trans ?? (lyrics.lines.indices.contains(lyrics.index + 1) ? lyrics.lines[lyrics.index + 1].text : "")
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(line.text.isEmpty ? "♪" : line.text).font(.system(size: 14, weight: .bold)).lineLimit(1)
+                        SweepText(text: Text(line.text.isEmpty ? "♪" : line.text).font(.system(size: 14, weight: .bold)), start: line.t, end: lyrics.currentSpan.end, rest: 0.4, edge: 12).lineLimit(1)
                         Text(second.isEmpty ? " " : second).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)

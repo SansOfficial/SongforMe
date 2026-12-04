@@ -394,7 +394,7 @@ private struct LyricLineView: View {
         let sub = line?.trans ?? (peek && line != nil ? next : "")
         ZStack(alignment: .topLeading) {
             VStack(alignment: peek ? .leading : .center, spacing: big * 0.4) {
-                Text(line?.text ?? " ").font(.system(size: big, weight: weight))
+                SweepText(text: Text(line?.text ?? " ").font(.system(size: big, weight: weight)), start: lyrics.currentSpan.start, end: lyrics.currentSpan.end, edge: min(28, big * 0.6))
                 if !sub.isEmpty {
                     Text(sub).font(.system(size: big * (peek ? 0.78 : 0.6))).foregroundStyle(.white.opacity(peek ? 0.5 : 0.62))
                 }
@@ -474,7 +474,7 @@ private struct WallRow: View {
         Button(action: seek) {
             VStack(alignment: .leading, spacing: size * 0.14) {
                 if current {
-                    ActiveLyricText(text: line.text, start: line.t, nextStart: nextStart, size: size)
+                    SweepText(text: Text(line.text).font(.system(size: size, weight: .semibold)).foregroundStyle(.white), start: line.t, end: nextStart, edge: min(28, size * 0.6))
                 } else {
                     Text(line.text).font(.system(size: size, weight: .semibold))
                 }
@@ -497,59 +497,5 @@ private struct WallRow: View {
         .offset(y: shift)
         .animation(near ? .spring(duration: 0.75, bounce: 0.08).delay(late) : nil, value: shift)
         .onHover { hovering = $0 }
-    }
-}
-
-/// 当前唱到的歌词双色扫色进度：独立子视图按屏幕刷新率更新，不触发歌词墙重绘
-private struct ActiveLyricText: View {
-    let text: String
-    let start: Double
-    let nextStart: Double?
-    let size: CGFloat
-    @Environment(AppModel.self) private var app
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        let base = Text(text).font(.system(size: size, weight: .semibold)).foregroundStyle(.white)
-        if reduceMotion {
-            base
-        } else {
-            // 暂停状态下拖动进度条也能及时同步
-            let _ = app.player.position
-            TimelineView(.animation(paused: !app.player.playing)) { _ in
-                let end = nextStart ?? max(app.player.duration, start + 5)
-                let span = max(0.05, end - start)
-                base.textRenderer(Sweep(progress: min(1, max(0, (app.player.time - start) / span)), edge: min(28, size * 0.6)))
-            }
-        }
-    }
-}
-
-/// 一句歌词折成几行时，按行从左到右依次扫亮，而不是几行一起扫
-private struct Sweep: TextRenderer {
-    let progress: Double
-    let edge: CGFloat
-
-    func draw(layout: Text.Layout, in ctx: inout GraphicsContext) {
-        let lines = Array(layout)
-        var left = progress * lines.reduce(0) { $0 + $1.typographicBounds.width + edge }
-        for line in lines {
-            let box = line.typographicBounds.rect
-            var dim = ctx
-            dim.opacity = 0.36
-            dim.draw(line)
-            let x = min(left, box.width + edge)
-            left -= box.width + edge
-            guard x > 0 else { continue }
-            var lit = ctx
-            let area = CGRect(x: box.minX, y: box.minY - box.height, width: box.width, height: box.height * 3)
-            lit.clipToLayer { mask in
-                mask.fill(Path(area), with: .linearGradient(
-                    Gradient(stops: [.init(color: .black, location: 0), .init(color: .clear, location: 1)]),
-                    startPoint: CGPoint(x: box.minX + x - edge, y: 0), endPoint: CGPoint(x: box.minX + x, y: 0)
-                ))
-            }
-            lit.draw(line)
-        }
     }
 }
