@@ -8,13 +8,16 @@ final class DesktopLyrics {
     static let sizes: ClosedRange<Double> = 16...64
 
     private(set) var visible = false
-    /// 锁定后鼠标穿透，不挡下面的窗口，在主窗口里解锁
-    var locked: Bool { didSet { defaults.set(locked, forKey: "lyrics.locked"); panel?.ignoresMouseEvents = locked } }
+    /// 锁定后鼠标穿透，不挡下面的窗口；指针移上去时右上角露出解锁按钮，只有那一小块接点击
+    var locked: Bool { didSet { defaults.set(locked, forKey: "lyrics.locked"); watchPointer() } }
+    /// 锁定时指针在歌词上
+    private(set) var peeking = false
     var fontSize: Double { didSet { defaults.set(fontSize, forKey: "lyrics.size") } }
     /// 全屏时不重复显示歌词
     var suppressed = false { didSet { if suppressed != oldValue { refresh() } } }
 
     @ObservationIgnored private var panel: NSPanel?
+    @ObservationIgnored private var monitors: [Any] = []
     @ObservationIgnored private let defaults = UserDefaults.standard
 
     private init() {
@@ -47,13 +50,51 @@ final class DesktopLyrics {
         AppModel.shared.lyrics.watch("desktop", on)
         guard on else {
             panel?.orderOut(nil)
+            watchPointer()
             return
         }
         let panel = panel ?? makePanel()
         self.panel = panel
         place(panel)
-        panel.ignoresMouseEvents = locked
         panel.orderFrontRegardless()
+        watchPointer()
+    }
+
+    // MARK: 锁定时的指针
+
+    /// 解锁按钮的边长和离右上角的距离，和 DesktopLyricsView 里的一致
+    fileprivate static let unlockSide: CGFloat = 24
+    fileprivate static let unlockInset: CGFloat = 6
+
+    // 锁定后窗口收不到指针，看全局的移动：在歌词上就露出解锁按钮，在按钮上才接住点击
+    private func watchPointer() {
+        let on = locked && panel?.isVisible == true
+        if on, monitors.isEmpty {
+            let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged]
+            if let g = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] _ in MainActor.assumeIsolated { self?.poll() } }) { monitors.append(g) }
+            if let l = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { [weak self] e in MainActor.assumeIsolated { self?.poll() }; return e }) { monitors.append(l) }
+        } else if !on {
+            monitors.forEach(NSEvent.removeMonitor)
+            monitors = []
+        }
+        poll()
+    }
+
+    private func poll() {
+        guard let panel else { return }
+        guard locked, panel.isVisible else {
+            if peeking { peeking = false }
+            panel.ignoresMouseEvents = false
+            return
+        }
+        let f = panel.frame
+        let p = NSEvent.mouseLocation
+        let inside = f.contains(p)
+        if peeking != inside { peeking = inside }
+        let side = Self.unlockSide, inset = Self.unlockInset
+        let button = NSRect(x: f.maxX - inset - side, y: f.maxY - inset - side, width: side, height: side).insetBy(dx: -4, dy: -4)
+        let catches = button.contains(p)
+        if panel.ignoresMouseEvents == catches { panel.ignoresMouseEvents = !catches }
     }
 
     private func makePanel() -> NSPanel {
@@ -64,6 +105,8 @@ final class DesktopLyrics {
         panel.backgroundColor = .clear
         panel.hasShadow = false
         panel.hidesOnDeactivate = false
+        // 指针停在解锁按钮上时窗口接住事件，移动也要报给局部监听，才知道指针离开了
+        panel.acceptsMouseMovedEvents = true
         panel.isMovableByWindowBackground = true
         panel.isReleasedWhenClosed = false
         panel.minSize = NSSize(width: 320, height: 70)
@@ -135,12 +178,21 @@ private struct DesktopLyricsView: View {
             HStack(spacing: 2) {
                 IconButton(icon: "textformat.size.smaller", label: "字小一点", size: 12) { resize(-2) }
                 IconButton(icon: "textformat.size.larger", label: "字大一点", size: 12) { resize(2) }
-                IconButton(icon: "lock", label: "锁定，之后在播放条上解锁", size: 12) { desktop.locked = true }
+                IconButton(icon: "lock", label: "锁定：鼠标穿透，指针移上来点右上角的锁解锁", size: 12) { desktop.locked = true }
                 IconButton(icon: "xmark", label: "关闭桌面歌词", size: 12) { desktop.hide() }
             }
             .padding(6)
             .opacity(active ? 1 : 0)
         }
+        .overlay(alignment: .topTrailing) {
+            if desktop.locked, desktop.peeking {
+                IconButton(icon: "lock.open", label: "解锁桌面歌词", size: DesktopLyrics.unlockSide / 2) { desktop.locked = false }
+                    .background(Circle().fill(Color(white: 0.07).opacity(0.62)))
+                    .padding(DesktopLyrics.unlockInset)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.15), value: desktop.locked && desktop.peeking)
         .onHover { hovering = $0 }
         .animation(.easeOut(duration: 0.15), value: active)
     }

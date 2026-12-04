@@ -98,7 +98,7 @@ private struct GeneralSettings: View {
                     Switch(isOn: Binding { desktop.visible } set: { _ in desktop.toggle() })
                 }
                 RowDivider()
-                SettingRow("锁定桌面歌词", "锁定后点不到它，不挡下面的窗口", icon: "lock.fill", color: .orange) {
+                SettingRow("锁定桌面歌词", "锁定后点不到它，不挡下面的窗口；指针移上去点右上角的锁就能解锁", icon: "lock.fill", color: .orange) {
                     Switch(isOn: $desktop.locked)
                 }
                 .disabled(!desktop.visible)

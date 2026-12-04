@@ -223,7 +223,7 @@ private struct SideControls: View {
                 Toggle("桌面歌词", isOn: Binding { desktop.visible } set: { _ in desktop.toggle() })
                 Toggle("刘海歌词", isOn: Binding { NotchLyrics.shared.visible } set: { _ in NotchLyrics.shared.toggle() })
             }
-            // 锁定在歌词窗口上操作；锁住后鼠标点不到它，只能在这里解锁
+            // 锁定在歌词窗口上操作；锁住后也能在这里解锁
             if desktop.visible, desktop.locked {
                 IconButton(icon: "lock.fill", label: "解锁桌面歌词", size: 12) { desktop.locked = false }
             }
