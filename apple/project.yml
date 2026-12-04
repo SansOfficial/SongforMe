@@ -17,8 +17,8 @@ targets:
       path: Mac/Info.plist
       properties:
         CFBundleDisplayName: SongforMe
-        CFBundleShortVersionString: "1.14"
-        CFBundleVersion: "15"
+        CFBundleShortVersionString: "1.15"
+        CFBundleVersion: "16"
         CFBundleDevelopmentRegion: zh-Hans
         LSApplicationCategoryType: public.app-category.music
         LSMinimumSystemVersion: "15.0"

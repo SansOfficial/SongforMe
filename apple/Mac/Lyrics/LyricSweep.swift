@@ -11,6 +11,8 @@ struct SweepText: View {
     let end: Double?
     /// 还没唱到的部分的不透明度
     var rest = 0.36
+    /// 唱过的部分换成这个颜色（文字本身要是白色）；nil 就是文字原来的颜色
+    var sung: Color?
     var edge: CGFloat = 20
     @Environment(AppModel.self) private var app
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -21,7 +23,7 @@ struct SweepText: View {
             let _ = app.player.position
             TimelineView(.animation(paused: !app.player.playing)) { _ in
                 let span = max(0.05, (end ?? max(app.player.duration, start + 5)) - start)
-                text.textRenderer(Sweep(progress: min(1, max(0, (app.player.time - start) / span)), edge: edge, rest: rest))
+                text.textRenderer(Sweep(progress: min(1, max(0, (app.player.time - start) / span)), edge: edge, rest: rest, sung: sung))
             }
         } else {
             text
@@ -34,6 +36,7 @@ private struct Sweep: TextRenderer {
     let progress: Double
     let edge: CGFloat
     let rest: Double
+    let sung: Color?
 
     func draw(layout: Text.Layout, in ctx: inout GraphicsContext) {
         let lines = Array(layout)
@@ -47,6 +50,7 @@ private struct Sweep: TextRenderer {
             left -= box.width + edge
             guard x > 0 else { continue }
             var lit = ctx
+            if let sung { lit.addFilter(.colorMultiply(sung)) }
             let area = CGRect(x: box.minX, y: box.minY - box.height, width: box.width, height: box.height * 3)
             lit.clipToLayer { mask in
                 mask.fill(Path(area), with: .linearGradient(
