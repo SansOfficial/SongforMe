@@ -109,6 +109,8 @@ private struct DesktopLyricsView: View {
         let title = song.map { "\($0.name) - \($0.artistText)" } ?? "SongforMe"
         let line = lyrics.lines.indices.contains(lyrics.index) ? lyrics.lines[lyrics.index] : nil
         let next = lyrics.lines.indices.contains(lyrics.index + 1) ? lyrics.lines[lyrics.index + 1].text : ""
+        // 锁定后窗口鼠标穿透，系统却照样发悬停事件；这时再亮背景和按钮，看着能点其实点不到
+        let active = hovering && !desktop.locked
         ZStack {
             VStack(spacing: 4) {
                 text(line?.text ?? title, size: desktop.fontSize, weight: .bold)
@@ -126,8 +128,8 @@ private struct DesktopLyricsView: View {
         }
         .background {
             RoundedRectangle(cornerRadius: 16)
-                .fill(Color(white: 0.07).opacity(hovering ? 0.62 : 0.001))
-                .strokeBorder(.white.opacity(hovering ? 0.14 : 0))
+                .fill(Color(white: 0.07).opacity(active ? 0.62 : 0.001))
+                .strokeBorder(.white.opacity(active ? 0.14 : 0))
         }
         .contentShape(RoundedRectangle(cornerRadius: 16))
         .allowsWindowActivationEvents(true)
@@ -139,10 +141,10 @@ private struct DesktopLyricsView: View {
                 IconButton(icon: "xmark", label: "关闭桌面歌词", size: 12) { desktop.hide() }
             }
             .padding(6)
-            .opacity(hovering ? 1 : 0)
+            .opacity(active ? 1 : 0)
         }
         .onHover { hovering = $0 }
-        .animation(.easeOut(duration: 0.15), value: hovering)
+        .animation(.easeOut(duration: 0.15), value: active)
     }
 
     /// 没有背景也要在任何壁纸上看得清
