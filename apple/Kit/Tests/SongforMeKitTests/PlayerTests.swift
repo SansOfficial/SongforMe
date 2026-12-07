@@ -308,6 +308,58 @@ final class PlayerTests {
         #expect(mids == items(6).map(\.song.mid))
     }
 
+    @Test("智能随机快放完时在队尾接上新的一轮，只给新的一轮补推荐，顺序播放也不会停")
+    func endless() async {
+        p.setRepeat(.off)
+        p.setShuffle(.smart)
+        p.setQueue(items(8), context: "liked")
+        await settle()
+        p.weaveIn([reco("r1"), reco("r2")])
+        #expect(p.extendRound() == nil)
+        for _ in 0..<4 { p.next(); await settle() }
+        // 自己的歌只剩不到 5 首
+        let left = p.upcomingCount
+        let tail = Array(p.queue[(p.index)...]).filter { !$0.extra }.map(\.song.mid)
+        let before = p.queue.count
+        let from = p.extendRound()
+        #expect(from != nil)
+        #expect(p.queue.count == before + 8)
+        #expect(p.upcomingCount == left + 8)
+        let round = p.queue.suffix(8)
+        #expect(Set(round.map(\.song.mid)) == Set(items(8).map(\.song.mid)))
+        // 接缝处刚放和快放的几首排到新一轮最后
+        #expect(Set(round.suffix(tail.count).map(\.song.mid)) == Set(tail))
+        #expect(Set(round.map(\.id)).isDisjoint(with: p.queue.prefix(before).map(\.id)))
+        // 只往新的一轮里穿插，前面没放到的推荐留着，已经在队列里的不重复
+        let kept = p.queue.dropFirst(p.index + 1).prefix(before - p.index - 1).filter(\.extra).map(\.song.mid)
+        let woven = p.weaveIn([reco("r1"), reco("r3"), reco("r4")], from: from)
+        #expect(woven == 2)
+        #expect(p.queue.filter(\.extra).map(\.song.mid).filter { kept.contains($0) } == kept)
+        #expect(p.queue.drop { $0.id != from }.filter(\.extra).map(\.song.mid) == ["r3", "r4"])
+        // 一直往下放也不会停
+        for _ in 0..<30 { p.next(); await settle(); _ = p.extendRound() }
+        #expect(p.playing)
+        #expect(p.upcomingCount >= Player.lowWater)
+    }
+
+    @Test("接了几轮之后：拿掉一首会把每一轮里的都拿掉，关掉随机后正在放的那首还在")
+    func endlessEdits() async {
+        p.setShuffle(.smart)
+        p.setQueue(items(3), context: "liked")
+        await settle()
+        _ = p.extendRound()
+        #expect(p.upcomingCount >= Player.lowWater)
+        for _ in 0..<4 { p.next(); await settle() }
+        let cur = now!
+        let other = items(3).map(\.song.mid).first { $0 != cur }!
+        p.remove(other)
+        #expect(!mids.contains(other))
+        #expect(now == cur)
+        p.setShuffle(.off)
+        #expect(now == cur)
+        #expect(mids.count == 2)
+    }
+
     @Test("重新打乱后会通知外面补推荐")
     func notifies() {
         var count = 0

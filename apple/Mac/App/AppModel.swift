@@ -198,8 +198,12 @@ final class AppModel {
         player.onChange = { [unowned self] in
             nowPlaying.update()
             lyrics.follow()
+            extendSmart()
         }
-        player.onReshuffle = { [unowned self] in Task { await self.fillSmart() } }
+        player.onReshuffle = { [unowned self] in
+            if smartActive { _ = player.extendRound() }
+            Task { await self.fillSmart() }
+        }
         player.onListen = { song, listen in
             Task {
                 // 搜索、歌手页里点的歌可能还没存过，报告里要用到歌名和封面
@@ -843,18 +847,26 @@ final class AppModel {
         playList()
     }
 
-    /// 给智能随机的队列补推荐。先用手头的候选，明显不够再去扩充候选池
-    private func fillSmart() async {
-        guard player.prefs.shuffle == .smart, canSmartShuffle else { return }
+    private var smartActive: Bool { player.prefs.shuffle == .smart && canSmartShuffle }
+
+    /// 智能随机不会放完：自己的歌快放完时在队尾接上新的一轮，再给这一轮穿插推荐
+    private func extendSmart() {
+        guard smartActive, let from = player.extendRound() else { return }
+        Task { await fillSmart(from: from) }
+    }
+
+    /// 给智能随机的队列补推荐。from 是新接上那一轮的第一首，只给这一轮补。先用手头的候选，明显不够再去扩充候选池
+    private func fillSmart(from: QueueItem.ID? = nil) async {
+        guard smartActive else { return }
         let epoch = player.epoch
-        let wanted = PlayOrder.weaveCount(player.upcomingCount)
+        let own = from.map { id in player.queue.drop { $0.id != id }.count { !$0.extra } } ?? player.upcomingCount
+        let wanted = PlayOrder.weaveCount(own)
         guard wanted > 0 else { return }
         func put() async throws -> Int? {
             let picks = try await library.smartPicks(settings, count: wanted)
             // 取推荐的这一会儿里，用户可能已经换了列表或关掉了智能随机
             guard player.epoch == epoch, player.prefs.shuffle == .smart else { return nil }
-            player.weaveIn(picks.map { QueueItem(song: $0.song, source: .reco) })
-            return player.queue.count { $0.extra }
+            return player.weaveIn(picks.map { QueueItem(song: $0.song, source: .reco) }, from: from)
         }
         do {
             var n = try await put()

@@ -128,6 +128,25 @@ public final class Player {
     /// 后面还有多少首（不含穿插的推荐）
     public var upcomingCount: Int { queue.dropFirst(index + 1).count { !$0.extra } }
 
+    /// 智能随机时自己的歌剩得比这少，就在队尾接上新的一轮
+    public static let lowWater = 5
+
+    /// 智能随机不放完：自己的歌快放完时，在队尾接上重新打乱的一轮。返回接上的第一首，没接就是 nil
+    public func extendRound() -> QueueItem.ID? {
+        guard current != nil, !origin.isEmpty, upcomingCount < Self.lowWater else { return nil }
+        var first: QueueItem.ID?
+        while upcomingCount < Self.lowWater {
+            // 正在放和还没放的这几首排到新一轮的最后，免得接缝处同一首隔几首又来一遍
+            let near = Set(queue[index...].filter { !$0.extra }.map(\.song.mid))
+            let order = shuffleFrom()
+            let round = (order.filter { !near.contains($0.song.mid) } + order.filter { near.contains($0.song.mid) })
+                .map { QueueItem(song: $0.song, source: $0.source) }
+            first = first ?? round.first?.id
+            queue += round
+        }
+        return first
+    }
+
     private func handle(_ event: AudioEvent) {
         switch event {
         case .playing:
@@ -251,11 +270,11 @@ public final class Player {
             if let cur, cur.extra {
                 // 正在放的是穿插进来的推荐：放回它前面那首自己的歌后面
                 let mine = queue[..<index].last { !$0.extra }
-                next.insert(cur, at: mine.flatMap { next.firstIndex(of: $0) }.map { $0 + 1 } ?? 0)
+                next.insert(cur, at: mine.flatMap(originIndex).map { $0 + 1 } ?? 0)
             }
             epoch += 1
             queue = next
-            index = cur.flatMap { next.firstIndex(of: $0) } ?? -1
+            index = cur.flatMap { c in next.firstIndex(of: c) ?? next.firstIndex { $0.song.mid == c.song.mid } } ?? -1
             return
         }
         if before == .off {
@@ -271,17 +290,23 @@ public final class Player {
         onPrefs?(prefs)
     }
 
-    /// 把推荐穿插到还没放的歌里；之前穿插的、还没放到的会被换掉
-    public func weaveIn(_ extras: [QueueItem]) {
+    /// 把推荐穿插到还没放的歌里；之前穿插的、还没放到的会被换掉。
+    /// from 是新接上那一轮的第一首：只穿插到它和它后面，前面已经穿插好的不动
+    /// 返回这一段里穿插了几首
+    @discardableResult
+    public func weaveIn(_ extras: [QueueItem], from: QueueItem.ID? = nil) -> Int {
         let have = Set(origin.map(\.song.mid))
-        let head = Array(queue.prefix(index + 1))
-        let played = Set(head.map(\.song.mid))
-        let fresh = extras.filter { !have.contains($0.song.mid) && !played.contains($0.song.mid) }.map { item in
+        let start = max(index + 1, from.flatMap { id in queue.firstIndex { $0.id == id } } ?? 0)
+        let head = Array(queue[..<start])
+        let seen = Set(head.map(\.song.mid))
+        let fresh = extras.filter { !have.contains($0.song.mid) && !seen.contains($0.song.mid) }.map { item in
             var x = item
             x.extra = true
             return x
         }
-        queue = head + PlayOrder.weave(queue.dropFirst(index + 1).filter { !$0.extra }, fresh)
+        let tail = PlayOrder.weave(queue[start...].filter { !$0.extra }, fresh)
+        queue = head + tail
+        return tail.count { $0.extra }
     }
 
     /// 换掉还没放的歌（推荐跟着反馈重排时用）；放过的和正在放的不动
@@ -299,19 +324,26 @@ public final class Player {
         applyVolume()
     }
 
-    /// 把歌从队列里拿掉（比如点了“不喜欢”）
+    /// 把歌从队列里拿掉（比如点了“不喜欢”）。智能随机接了好几轮时同一首会出现几次，都拿掉
     public func remove(_ mid: String) {
         origin.removeAll { $0.song.mid == mid }
-        guard let at = queue.firstIndex(where: { $0.song.mid == mid }) else { return }
-        if at == index {
-            settleCurrent()
-            queue.remove(at: at)
+        let hits = queue.indices.filter { queue[$0].song.mid == mid }
+        guard !hits.isEmpty else { return }
+        let wasCurrent = hits.contains(index)
+        if wasCurrent { settleCurrent() }
+        let at = index - hits.count { $0 < index }
+        queue.removeAll { $0.song.mid == mid }
+        if wasCurrent {
             index = -1
             playAt(min(at, queue.count - 1), settle: false)
         } else {
-            queue.remove(at: at)
-            if at < index { index -= 1 }
+            index = at
         }
+    }
+
+    /// 在原来的列表里的位置。智能随机接上的新一轮是复制出来的，按歌找
+    private func originIndex(_ item: QueueItem) -> Int? {
+        origin.firstIndex(of: item) ?? origin.firstIndex { $0.song.mid == item.song.mid }
     }
 
     // MARK: 插队、排序
@@ -325,8 +357,7 @@ public final class Player {
         dropUpcoming(mids)
         queue.insert(contentsOf: items, at: index + 1)
         // 关掉随机时按原来的顺序排，这几首也要紧跟在正在放的这首后面
-        let anchor = cur.flatMap { origin.firstIndex(of: $0) }
-            ?? queue[..<index].last { !$0.extra }.flatMap { origin.firstIndex(of: $0) }
+        let anchor = cur.flatMap(originIndex) ?? queue[..<index].last { !$0.extra }.flatMap(originIndex)
         origin.insert(contentsOf: items, at: anchor.map { $0 + 1 } ?? 0)
         epoch += 1
     }

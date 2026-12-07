@@ -93,6 +93,11 @@ enum DebugRemote {
             let text = "index=\(p.index) context=\(p.context)\nbatch=\(app.batch.map(\.song.name).joined(separator: ","))\nqueue=\(p.queue.map(\.song.name).joined(separator: ","))"
             try? text.write(toFile: arg, atomically: true, encoding: .utf8)
         case "play": app.playList()
+        case "smart": app.playSmart()
+        case "queue-dump":
+            let p = app.player
+            let text = p.queue.enumerated().map { "\($0.offset == p.index ? ">" : " ")\($0.element.extra ? "*" : " ")\($0.element.song.name)" }.joined(separator: "\n")
+            try? "repeat=\(p.prefs.repeat) shuffle=\(p.prefs.shuffle) ctx=\(p.context) playing=\(p.playing)\n\(text)".write(toFile: arg, atomically: true, encoding: .utf8)
         case "local-add":
             Task {
                 await app.local.add(URL(filePath: arg))
