@@ -27,7 +27,7 @@ extension SettingsTab {
     var icon: String {
         switch self {
         case .general: "gearshape.fill"
-        case .reco: "sparkles"
+        case .reco: Look.shared.palette.nav.reco
         case .sources: "person.crop.circle.fill"
         }
     }
@@ -83,7 +83,7 @@ private struct GeneralSettings: View {
         let updater = Updater.shared
         VStack(alignment: .leading, spacing: 0) {
             SettingsCard("外观") {
-                SettingRow("主题", "按钮、选中的歌、进度条和桌面歌词唱过的部分都用这个颜色", icon: "paintpalette.fill", color: Theme.accent) {
+                SettingRow("主题", Look.shared.palette.blurb, icon: "paintpalette.fill", color: Theme.accent) {
                     PalettePicker()
                 }
                 RowDivider()

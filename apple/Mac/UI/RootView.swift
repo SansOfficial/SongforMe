@@ -28,7 +28,7 @@ struct RootView: View {
             .searchable(text: $app.query, isPresented: $searching, placement: .toolbar, prompt: "搜索歌曲、歌手、专辑")
             .onSubmit(of: .search) { app.search(app.query) }
         }
-        .tint(Theme.accent)
+        .themed()
         .frame(minWidth: 860, minHeight: 560)
         .sheet(isPresented: $app.adding) { AddSourceForm() }
         .sheet(item: $app.settingUp) { SourceForm(source: $0.source) }

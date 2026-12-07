@@ -53,7 +53,7 @@ final class Immersive {
         clip.wantsLayer = true
         clip.autoresizingMask = [.width, .height]
         clip.layer?.masksToBounds = true
-        let host = NSHostingView(rootView: ImmersiveView().environment(AppModel.shared).environment(self).environment(\.colorScheme, .dark))
+        let host = NSHostingView(rootView: ImmersiveView().themed().environment(AppModel.shared).environment(self).environment(\.colorScheme, .dark))
         host.sizingOptions = []
         host.frame = root.bounds
         host.autoresizingMask = [.width, .height]

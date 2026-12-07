@@ -25,6 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Shortcuts.install()
+        Look.shared.applyIcon()
         DesktopLyrics.shared.restore()
         NotchLyrics.shared.restore()
         #if DEBUG

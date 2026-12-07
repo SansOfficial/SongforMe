@@ -112,7 +112,7 @@ final class DesktopLyrics {
         panel.minSize = NSSize(width: 320, height: 70)
         panel.title = "桌面歌词"
         panel.appearance = NSAppearance(named: .darkAqua)
-        panel.contentView = NSHostingView(rootView: DesktopLyricsView().environment(AppModel.shared).environment(self))
+        panel.contentView = NSHostingView(rootView: DesktopLyricsView().themed().environment(AppModel.shared).environment(self))
         if let saved = defaults.string(forKey: "lyrics.frame") { panel.setFrame(NSRectFromString(saved), display: false) }
         for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification] {
             NotificationCenter.default.addObserver(forName: name, object: panel, queue: .main) { [weak self, weak panel] _ in

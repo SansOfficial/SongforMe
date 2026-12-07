@@ -10,11 +10,12 @@ struct Sidebar: View {
         let own = app.sidebarOwnPlaylists
         let collected = app.sidebarCollectedPlaylists
         let creatable = app.creatableSources
+        let icons = Look.shared.palette.nav
         List(selection: selection) {
             Section {
-                Label("为你推荐", systemImage: "sparkles").tag(Page.reco)
+                Label("为你推荐", systemImage: icons.reco).tag(Page.reco)
                 ForEach(app.sidebarShortcuts) { p in
-                    Label(p.title, systemImage: p.kind == .liked ? "heart" : "clock").tag(Page.playlist(p.id))
+                    Label(p.title, systemImage: p.kind == .liked ? icons.liked : icons.recent).tag(Page.playlist(p.id))
                 }
             }
             if !own.isEmpty || !creatable.isEmpty {

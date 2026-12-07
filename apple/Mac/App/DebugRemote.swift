@@ -129,6 +129,9 @@ enum DebugRemote {
             NotchLyrics.shared.setOpen(arg == "1")
         case "look": Appearance.current = Appearance(rawValue: arg) ?? .light
         case "palette": Palette.current = Palette(rawValue: arg) ?? .blue
+        // 程序坞上现在的图标存成图片
+        case "icon-dump":
+            if let tiff = NSApp.applicationIconImage?.tiffRepresentation { try? NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:])?.write(to: URL(filePath: arg)) }
         case "state":
             let p = app.player
             let text = "ready=\(app.ready) login=\(app.accounts.filter(\.value.loggedIn).keys.sorted()) page=\(app.page.identity) songs=\(app.content.songs.count) error=\(app.content.error ?? "-") playing=\(p.playing) loading=\(p.loading) pos=\(p.position) dur=\(p.duration) perr=\(p.error ?? "-") lines=\(app.lyrics.lines.count)/\(app.lyrics.index) toast=\(app.toast?.text ?? "-") batch=\(app.batch.count) full=\(Immersive.shared.isOpen)"

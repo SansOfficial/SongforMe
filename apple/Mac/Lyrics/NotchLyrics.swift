@@ -81,7 +81,7 @@ final class NotchLyrics {
         panel.isReleasedWhenClosed = false
         panel.title = "刘海歌词"
         panel.appearance = NSAppearance(named: .darkAqua)
-        let host = ClickThroughHost(rootView: NotchView(notch: self).environment(AppModel.shared).environment(\.colorScheme, .dark))
+        let host = ClickThroughHost(rootView: NotchView(notch: self).themed().environment(AppModel.shared).environment(\.colorScheme, .dark))
         host.sizingOptions = []
         panel.contentView = host
         screenObserver = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
