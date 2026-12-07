@@ -198,9 +198,9 @@ private struct DesktopLyricsView: View {
     }
 
     /// 没有背景也要在任何壁纸上看得清
-    /// sweep 给了这句的起止时间就按进度变色：没唱到的白色，唱过的蓝色，任何壁纸上都分得清
+    /// sweep 给了这句的起止时间就按进度变色：没唱到的白色，唱过的是主题色，任何壁纸上都分得清
     private func text(_ s: String, size: Double, weight: Font.Weight, color: Color, sweep: (start: Double?, end: Double?) = (nil, nil)) -> some View {
-        SweepText(text: Text(s.isEmpty ? " " : s).font(.system(size: size, weight: weight)).foregroundStyle(color), start: sweep.start, end: sweep.end, rest: 1, sung: Color(red: 0.42, green: 0.62, blue: 1), edge: min(28, size * 0.6))
+        SweepText(text: Text(s.isEmpty ? " " : s).font(.system(size: size, weight: weight)).foregroundStyle(color), start: sweep.start, end: sweep.end, rest: 1, sung: Theme.glow, edge: min(28, size * 0.6))
             .lineLimit(1)
             .minimumScaleFactor(0.6)
             .shadow(color: .black.opacity(0.9), radius: 1.5)

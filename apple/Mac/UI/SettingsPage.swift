@@ -83,8 +83,12 @@ private struct GeneralSettings: View {
         let updater = Updater.shared
         VStack(alignment: .leading, spacing: 0) {
             SettingsCard("外观") {
-                SettingRow("主题", icon: "circle.lefthalf.filled", color: .indigo) {
-                    Picker("主题", selection: $appearance) {
+                SettingRow("主题", "按钮、选中的歌、进度条和桌面歌词唱过的部分都用这个颜色", icon: "paintpalette.fill", color: Theme.accent) {
+                    PalettePicker()
+                }
+                RowDivider()
+                SettingRow("浅色 / 深色", icon: "circle.lefthalf.filled", color: .indigo) {
+                    Picker("浅色 / 深色", selection: $appearance) {
                         ForEach(Appearance.allCases, id: \.self) { Text($0.title).tag($0) }
                     }
                     .pickerStyle(.segmented)
@@ -370,6 +374,31 @@ private struct RowDivider: View {
 }
 
 /// 一行：左边图标和说明，右边开关或按钮
+/// 一排圆点，每个是一套配色的主题色；选中的外面多一圈
+private struct PalettePicker: View {
+    var body: some View {
+        let look = Look.shared
+        HStack(spacing: 10) {
+            ForEach(Palette.allCases, id: \.self) { p in
+                let on = look.palette == p
+                Button { look.palette = p } label: {
+                    Circle()
+                        .fill(Theme.swatch(p))
+                        .frame(width: 18, height: 18)
+                        .padding(3)
+                        .overlay { Circle().strokeBorder(on ? Theme.swatch(p) : .clear, lineWidth: 2) }
+                        .contentShape(.circle)
+                }
+                .buttonStyle(.plain)
+                .help(p.title)
+                .accessibilityLabel(p.title)
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+        .animation(.easeOut(duration: 0.15), value: look.palette)
+    }
+}
+
 private struct SettingRow<Control: View>: View {
     let title: String
     var detail: String?
